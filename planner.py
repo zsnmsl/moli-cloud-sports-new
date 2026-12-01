@@ -40,6 +40,7 @@ import asyncio
 import datetime as dt
 import json
 import logging
+import random
 import re
 import threading
 from pathlib import Path
@@ -80,6 +81,9 @@ DEFAULT: dict[str, Any] = {
     "fast": False,             # False = 慢速（模拟真实时长，刷脸抽查更贴近真机）
     "max_per_day": 2,
     "min_gap_minutes": 90,     # 两次之间至少隔多久
+    "jitter_minutes": 8,       # 兼容旧配置：只有它时按 ±N 分钟
+    "jitter_min_minutes": -8,  # 浮动下限（分钟，负数=提前）
+    "jitter_max_minutes": 8,   # 浮动上限（分钟，正数=推迟）
     "catchup_count": 1,        # catchup 模式总共补几次
     "target_count": 0,         # quota 模式的目标次数；0 = 读平台
     "auto_relogin": False,     # 登录态失效时用本机保存的凭据自动重登
@@ -228,6 +232,19 @@ def _normalize(raw: Any) -> dict[str, Any]:
     plan["fast"] = bool(raw.get("fast", DEFAULT["fast"]))
     plan["max_per_day"] = _clamp(raw.get("max_per_day"), 1, MAX_TIMES, DEFAULT["max_per_day"])
     plan["min_gap_minutes"] = _clamp(raw.get("min_gap_minutes"), 0, 1440, DEFAULT["min_gap_minutes"])
+    plan["jitter_minutes"] = _clamp(raw.get("jitter_minutes"), 0, 30, DEFAULT["jitter_minutes"])
+    # 浮动上下限：优先取 min/max；只给了 jitter_minutes 的老配置就按 ±N 展开
+    jmin_raw = raw.get("jitter_min_minutes")
+    jmax_raw = raw.get("jitter_max_minutes")
+    if jmin_raw is None and jmax_raw is None:
+        jmin, jmax = -plan["jitter_minutes"], plan["jitter_minutes"]
+    else:
+        jmin = _clamp(jmin_raw if jmin_raw is not None else -plan["jitter_minutes"], -60, 60, -8)
+        jmax = _clamp(jmax_raw if jmax_raw is not None else plan["jitter_minutes"], -60, 60, 8)
+        if jmin > jmax:
+            jmin, jmax = jmax, jmin
+    plan["jitter_min_minutes"] = int(jmin)
+    plan["jitter_max_minutes"] = int(jmax)
     plan["catchup_count"] = _clamp(raw.get("catchup_count"), 1, 60, DEFAULT["catchup_count"])
     plan["target_count"] = _clamp(raw.get("target_count"), 0, 300, 0)
     plan["auto_relogin"] = bool(raw.get("auto_relogin", DEFAULT["auto_relogin"]))
@@ -287,7 +304,9 @@ def _day(plan: dict[str, Any], day: str) -> dict[str, Any]:
 
 CONFIG_KEYS = (
     "enabled", "mode", "times", "weekdays", "distance", "ra_name", "fast",
-    "max_per_day", "min_gap_minutes", "catchup_count", "target_count", "auto_relogin",
+    "max_per_day", "min_gap_minutes", "jitter_minutes",
+    "jitter_min_minutes", "jitter_max_minutes",
+    "catchup_count", "target_count", "auto_relogin",
 )
 
 
@@ -396,6 +415,9 @@ def status() -> dict[str, Any]:
             "fast": plan["fast"],
             "max_per_day": plan["max_per_day"],
             "min_gap_minutes": plan["min_gap_minutes"],
+            "jitter_minutes": plan["jitter_minutes"],
+            "jitter_min_minutes": plan["jitter_min_minutes"],
+            "jitter_max_minutes": plan["jitter_max_minutes"],
             "catchup_count": plan["catchup_count"],
             "target_count": plan["target_count"],
             "auto_relogin": bool(plan.get("auto_relogin")),
@@ -444,11 +466,14 @@ def _next_run_label(plan: dict[str, Any], holding: bool) -> str:
                 continue
             for hhmm in plan["times"]:
                 cand = probe.replace(hour=int(hhmm[:2]), minute=int(hhmm[3:]), second=0, microsecond=0)
-                if cand <= now or hhmm in (day.get("fired") or []):
+                actual = _slot_actual(plan, hhmm, probe)      # 含当天的随机浮动
+                if actual <= now or hhmm in (day.get("fired") or []):
                     continue
-                if gap_until and cand < gap_until:
+                if gap_until and actual < gap_until:
                     continue
-                return cand.strftime("%m-%d %H:%M")
+                if _to_int(plan.get("jitter_min_minutes")) or _to_int(plan.get("jitter_max_minutes")):
+                    return f"{actual.strftime('%m-%d %H:%M')}（设定 {hhmm}）"
+                return actual.strftime("%m-%d %H:%M")
         return "下周再看"
     if gap_until and gap_until > now:
         return gap_until.strftime("%m-%d %H:%M")
@@ -548,6 +573,50 @@ def _tick() -> None:
         _execute(plan, sess, decision)
 
 
+def _slot_offset_s(plan: dict[str, Any], slot: str, day: str) -> int:
+    """这一班实际开跑相对设定时刻偏移多少秒（负=早到，正=晚到）。
+
+    真人不会 06:30:00 准点站上跑道：可能 06:27 就动了，也可能 06:41 才出门。
+    浮动范围由用户自己定：``jitter_min_minutes`` ~ ``jitter_max_minutes``
+    （负数=提前，正数=推迟；只给旧的 ``jitter_minutes`` 就按 ±N）。
+
+    偏移按「日期 + 时刻 + 距离 + 跑区」做确定性随机——同一天同一班永远同一个偏移，
+    刷新界面、重启进程都不会变；换一天就是新的偏移。
+
+    区间取值规则（避免出现大量“只差几十秒”的假浮动）：
+    - 区间不含 0（比如 3~12）→ 区间内均匀取；
+    - 区间含 0 → 先按两侧宽度加权选早/晚，再在那一侧取 30%~100% 的幅度。
+    """
+    lo = _to_int(plan.get("jitter_min_minutes"), -_to_int(plan.get("jitter_minutes"), 0))
+    hi = _to_int(plan.get("jitter_max_minutes"), _to_int(plan.get("jitter_minutes"), 0))
+    if lo > hi:
+        lo, hi = hi, lo
+    if lo == 0 and hi == 0:
+        return 0
+    seed_src = f"{day}|{slot}|{plan.get('distance')}|{plan.get('ra_name')}|moli-jitter"
+    rnd = random.Random(seed_src)
+
+    if lo >= 0 or hi <= 0:
+        # 单侧区间：直接均匀取
+        minutes = rnd.uniform(lo, hi)
+    else:
+        early_span, late_span = -lo, hi          # 两侧各有多宽
+        late = rnd.random() < late_span / (early_span + late_span)
+        if late:
+            mag = rnd.uniform(0.3, 1.0) * late_span
+            minutes = mag
+        else:
+            mag = rnd.uniform(0.3, 1.0) * early_span
+            minutes = -mag
+    return int(round(minutes * 60))
+
+
+def _slot_actual(plan: dict[str, Any], slot: str, now: dt.datetime) -> dt.datetime:
+    """设定时刻 + 当天那次偏移 = 实际开跑时间。"""
+    base = now.replace(hour=int(slot[:2]), minute=int(slot[3:]), second=0, microsecond=0)
+    return base + dt.timedelta(seconds=_slot_offset_s(plan, slot, now.strftime("%Y-%m-%d")))
+
+
 def _decide(plan: dict[str, Any], force: bool):
     """判断这一轮要不要跑；返回理由字符串或 None。"""
     now = _now()
@@ -577,10 +646,14 @@ def _decide(plan: dict[str, Any], force: bool):
             fired = list(day.get("fired") or [])
             due: list[str] = []
             for slot in plan["times"]:
-                if slot > hhmm or slot in fired:
+                if slot in fired:
                     continue
                 slot_at = now.replace(hour=int(slot[:2]), minute=int(slot[3:]),
                                       second=0, microsecond=0)
+                actual = _slot_actual(plan, slot, now)
+                if now < actual:
+                    # 还没到"这一班真人会开跑"的随机时刻，继续等
+                    continue
                 if now - slot_at > dt.timedelta(minutes=SLOT_GRACE_MIN):
                     # 这一班早就过了（比如早上 6:30 的计划，晚上 22:00 才开客户端）：
                     # 只记账不补跑，不然一开客户端就连着跑好几次
@@ -594,8 +667,12 @@ def _decide(plan: dict[str, Any], force: bool):
             fired.append(due[0])
             day["fired"] = fired
             _save()
-            logger.info("[plan] 到点 %s，准备开跑", due[0])
-            return f"定时 {due[0]}"
+            actual = _slot_actual(plan, due[0], now)
+            drift = int((actual - now.replace(hour=int(due[0][:2]), minute=int(due[0][3:]),
+                                              second=0, microsecond=0)).total_seconds() // 60)
+            logger.info("[plan] 到点 %s（实际 %s，浮动 %+d 分钟），准备开跑",
+                        due[0], actual.strftime("%H:%M"), drift)
+            return f"定时 {due[0]}（{actual.strftime('%H:%M')} 开跑）"
 
     if plan["mode"] == "quota":
         try:

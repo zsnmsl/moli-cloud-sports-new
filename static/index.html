@@ -657,11 +657,14 @@ body.dark .phone{box-shadow:0 40px 90px rgba(0,0,0,.75),0 0 0 1.5px rgba(255,255
               <div class="plan-row" style="margin:0"><label>每日上限</label><input id="plan-maxday" placeholder="2" inputmode="numeric"></div>
             </div>
             <div class="row2" style="margin-top:10px">
-              <div class="plan-row" style="margin:0"><label>间隔（分钟）</label><input id="plan-gap" placeholder="90" inputmode="numeric"></div>
-              <div class="plan-row" style="margin:0"><label>跑区</label>
-                <div class="dd" data-dd="sel-plan-area"><button type="button" class="dd-btn"><span></span><i>▾</i></button><div class="dd-panel" hidden><div class="dd-list"></div></div></div>
-                <select id="sel-plan-area" hidden><option value="">第一个跑区</option></select>
-              </div>
+              <div class="plan-row" style="margin:0"><label title="最多提前多少分钟开跑（填负数，例如 -8；填 0 表示不提前）">浮动下限（分钟）</label><input id="plan-jitter-min" placeholder="-8" inputmode="numeric"></div>
+              <div class="plan-row" style="margin:0"><label title="最多推迟多少分钟开跑（填正数，例如 12；填 0 表示不推迟）">浮动上限（分钟）</label><input id="plan-jitter-max" placeholder="8" inputmode="numeric"></div>
+            </div>
+            <div class="plan-row" style="margin-top:10px"><label>间隔（分钟）</label><input id="plan-gap" placeholder="90" inputmode="numeric"><small>两次自动跑之间至少隔多久。</small></div>
+            <div class="plan-row" style="margin-top:10px"><label>跑区</label>
+              <div class="dd" data-dd="sel-plan-area"><button type="button" class="dd-btn"><span></span><i>▾</i></button><div class="dd-panel" hidden><div class="dd-list"></div></div></div>
+              <select id="sel-plan-area" hidden><option value="">第一个跑区</option></select>
+              <small>留空 = 用该账号的第一个跑区。</small>
             </div>
             <label class="tk-chk" style="margin:6px 0 2px"><input type="checkbox" id="plan-fast"> 快速模式（不模拟真实时长，抽查更少）</label>
             <label class="tk-chk" style="margin:2px 0 2px"><input type="checkbox" id="plan-relogin"> 登录失效时自动重登（用本机加密保存的账号密码）</label>
@@ -2156,6 +2159,8 @@ function fillPlan(){
   $('plan-distance').value=p.distance||'';
   $('plan-maxday').value=p.max_per_day||'';
   $('plan-gap').value=(p.min_gap_minutes===0?0:(p.min_gap_minutes||''));
+  if($('plan-jitter-min'))$('plan-jitter-min').value=(p.jitter_min_minutes??-8);
+  if($('plan-jitter-max'))$('plan-jitter-max').value=(p.jitter_max_minutes??8);
   const modeSel=$('sel-plan-mode');
   modeSel.value=PLAN_TIP[p.mode]?p.mode:'daily';
   modeSel.dispatchEvent(new Event('change',{bubbles:true}));
@@ -2167,6 +2172,8 @@ function renderPlan(){
   const p=planState;if(!p)return;
   const bits=[p.enabled?'已开启':'已关闭',p.mode_label||p.mode];
   if(p.mode==='daily')bits.push('时刻 '+(p.times||[]).join('/'));
+  if(p.mode==='daily'&&(+(p.jitter_min_minutes||0)!==0||+(p.jitter_max_minutes||0)!==0))
+    bits.push('浮动 '+(+p.jitter_min_minutes>0?'+':'')+(p.jitter_min_minutes??0)+'~'+(+p.jitter_max_minutes>0?'+':'')+(p.jitter_max_minutes??0)+' 分钟');
   if(p.mode==='quota')bits.push(p.target?('目标 '+p.target+' 次'):'目标读平台');
   if(p.mode==='catchup')bits.push(`补跑 ${p.catchup_done}/${p.catchup_count}`);
   bits.push(`今天 ${p.today_count}/${p.max_per_day} 次`);
@@ -2207,6 +2214,8 @@ $('btn-plan-save').addEventListener('click',async()=>{
     distance:$('plan-distance').value.trim()||2000,
     max_per_day:$('plan-maxday').value.trim()||2,
     min_gap_minutes:$('plan-gap').value.trim()===''?90:$('plan-gap').value.trim(),
+    jitter_min_minutes:$('plan-jitter-min')?($('plan-jitter-min').value.trim()===''?-8:$('plan-jitter-min').value.trim()):-8,
+    jitter_max_minutes:$('plan-jitter-max')?($('plan-jitter-max').value.trim()===''?8:$('plan-jitter-max').value.trim()):8,
     ra_name:$('sel-plan-area').value||'',
     fast:$('plan-fast').checked,
     auto_relogin:!!$('plan-relogin').checked

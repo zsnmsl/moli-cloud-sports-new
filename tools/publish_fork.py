@@ -81,25 +81,39 @@ def use_system_proxy() -> str:
 
 
 def gh(method: str, path: str, token: str, payload: dict | bytes | None = None,
-       content_type: str = "application/json", raw: bool = False):
+       content_type: str = "application/json", raw: bool = False, attempts: int = 4):
     url = path if path.startswith("http") else API + path
     data = None
     if payload is not None:
         data = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, method=method)
-    req.add_header("Authorization", f"Bearer {token}")
-    req.add_header("Accept", "application/vnd.github+json")
-    req.add_header("User-Agent", "moli-publish")
-    req.add_header("X-GitHub-Api-Version", "2022-11-28")
-    if data is not None:
-        req.add_header("Content-Type", content_type)
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            body = resp.read()
-            return (resp.status, body) if raw else (resp.status, json.loads(body or b"{}"))
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")[:400]
-        raise SystemExit(f"[HTTP {e.code}] {method} {url}\n{detail}") from e
+    last_err: Exception | None = None
+    for i in range(1, attempts + 1):
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("Authorization", f"Bearer {token}")
+        req.add_header("Accept", "application/vnd.github+json")
+        req.add_header("User-Agent", "moli-publish")
+        req.add_header("X-GitHub-Api-Version", "2022-11-28")
+        if data is not None:
+            req.add_header("Content-Type", content_type)
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                body = resp.read()
+                return (resp.status, body) if raw else (resp.status, json.loads(body or b"{}"))
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "replace")[:400]
+            if e.code in (500, 502, 503, 504) and i < attempts:
+                last_err = e
+                log(f"  [重试 {i}/{attempts}] HTTP {e.code} {method} {url}")
+                time.sleep(2 * i)
+                continue
+            raise SystemExit(f"[HTTP {e.code}] {method} {url}\n{detail}") from e
+        except Exception as e:      # noqa: BLE001 - SSL EOF / 连接被掐，重试
+            last_err = e
+            if i < attempts:
+                log(f"  [重试 {i}/{attempts}] {type(e).__name__}: {e}")
+                time.sleep(2 * i)
+                continue
+            raise SystemExit(f"[连接失败] {method} {url}\n{type(e).__name__}: {e}") from last_err
 
 
 def collect_files() -> list[tuple[str, Path]]:
