@@ -279,17 +279,29 @@ class Bridge:
     def account_switch(self, payload=None):
         p = self._payload(payload)
         try:
-            session = accounts.get_session(str(p.get("id") or p.get("user") or ""))
-            d = self._call(api.login(api.LoginRequest(
-                user=session["user"], school_code=session["school_code"],
-                token=session["token"], uuid=session["uuid"],
-                device_name=session["device_name"],
-            )))
+            key = str(p.get("id") or p.get("user") or "")
+            session = accounts.get_session(key)
+            password = session.get("password") or accounts.get_password(key)
+            if password:
+                # 切换账号优先用本机保存的账号密码重新登录，拿新 token。
+                # 旧 token 可能过期或被平台挤掉，不能作为切换依据。
+                d = self._call(api.login(api.LoginRequest(
+                    user=session["user"], password=password,
+                    school_code=session["school_code"],
+                    uuid=session["uuid"], device_name=session["device_name"],
+                    remember=True,
+                )))
+            else:
+                # 兼容没有保存密码的旧账号：只能尝试原 token 接管。
+                d = self._call(api.login(api.LoginRequest(
+                    user=session["user"], school_code=session["school_code"],
+                    token=session["token"], uuid=session["uuid"],
+                    device_name=session["device_name"],
+                )))
             if isinstance(d, dict) and d.get("__error"):
                 return d
             # 刷新后的 token/跑区立即回写账号库，避免下次换回旧会话
-            accounts.remember_session(d)
-            password = accounts.get_password(str(p.get("id") or p.get("user") or ""))
+            accounts.remember_session(d, password)
             if password:
                 secure = services.secure_store.save(d["user"], d["school_code"], password)
                 d["credentials"] = secure

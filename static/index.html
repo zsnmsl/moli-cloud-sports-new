@@ -202,7 +202,9 @@ body.dark .uuid-toggle{border-color:var(--line)}
 .rec .m small{font-size:11px;color:var(--muted);display:block}
 .rec .m b{font-size:16px;display:block;margin:2px 0}
 .rec .m .ra{font-size:11.5px;color:var(--muted);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.stamp{flex:0 0 auto;display:inline-block;border:2.5px solid;border-radius:8px;padding:3px 9px;font:800 12px var(--font-ui);transform:rotate(-10deg);letter-spacing:.08em;position:relative}
+.rec .m .why{font-size:10.5px;color:var(--err);display:block;line-height:1.5;margin-top:3px;overflow-wrap:anywhere}
+.rec .m .why.muted{color:var(--muted)}
+.stamp{flex:0 0 auto;display:inline-block;border:2.5px solid;border-radius:8px;padding:3px 9px;font:800 12px "Segoe UI",sans-serif;transform:rotate(-10deg);letter-spacing:.08em;position:relative}
 .stamp::before,.stamp::after{content:"★";font-size:7px;position:absolute;left:50%;transform:translateX(-50%)}
 .stamp::before{top:1px}.stamp::after{bottom:1px}
 .stamp.ok{color:#111111;border-color:#111111}
@@ -887,6 +889,14 @@ body.dark .greet .avatar{background:linear-gradient(145deg,#f4f6f7,#b9c2ca);colo
 
         <!-- 设置 -->
         <div class="view" id="view-set">
+          <!-- 多账号管理置顶：登录/切换账号是设置页最高频入口 -->
+          <div class="app-card">
+            <span class="v-label">多账号管理</span>
+            <div class="set-hint">登录成功后自动加入账号库。点击“切换”即可使用对应账号的登录态和设备身份。</div>
+            <div id="account-list"></div>
+            <button class="m-btn sm gold" id="btn-account-add" style="width:100%;margin-top:9px">登录 / 添加新账号</button>
+            <div class="set-info" id="account-state">读取中…</div>
+          </div>
           <div class="app-card">
             <span class="v-label">人脸方案</span>
             <div class="set-hint" id="face-hint">所有账号共用方案库；切换账号后仍可随时选择方案。</div>
@@ -1107,13 +1117,6 @@ body.dark .greet .avatar{background:linear-gradient(145deg,#f4f6f7,#b9c2ca);colo
               <button class="m-btn sm gold" id="btn-repo-copy">复制地址</button>
               <button class="m-btn sm gold" id="btn-issues">提 Issue</button>
             </div>
-          </div>
-          <div class="app-card">
-            <span class="v-label">多账号管理</span>
-            <div class="set-hint">登录成功后自动加入账号库。点击“切换”即可使用对应账号的登录态和设备身份。</div>
-            <div id="account-list"></div>
-            <button class="m-btn sm gold" id="btn-account-add" style="width:100%;margin-top:9px">登录 / 添加新账号</button>
-            <div class="set-info" id="account-state">读取中…</div>
           </div>
           <div class="app-card">
             <span class="v-label">账号与本机文件</span>
@@ -1773,6 +1776,42 @@ async function loadRecords(){
     renderMonth();
   }catch(e){box.innerHTML='<div class="empty-tip">加载失败：'+esc(e.message)+'</div>';}
 }
+/* 列表接口不返回不合格原因；详情接口的 noQualifiedReason 才可靠。
+   对不合格记录按需补读一次详情，避免整页请求所有记录。 */
+const REC_REASON_KEYS=['appNoQualifiedReason','noQualifiedReason','unqualifiedReason','notQualifiedReason','invalidReason','rejectReason','auditRemark','checkRemark','failReason','resultMsg','reason','remark','remarks'];
+const recReasonCache=new Map();
+function recReason(r){
+  if(!r||typeof r!=='object')return '';
+  for(const k of REC_REASON_KEYS){
+    if(r[k]===null||r[k]===undefined)continue;
+    const t=String(r[k]).trim().replace(/^不合格原因[:：]\s*/,'');
+    if(!t||['0','1','null','undefined','{}','[]','0|{}'].includes(t))continue;
+    if(k==='resultMsg'&&t==='操作成功')continue;
+    return t;
+  }
+  const remake=String(r.remake||'').trim();
+  if(remake&&!/^0(\||$)/.test(remake)){
+    const detail=remake.split('|').slice(1).join('|').replace(/^\{|\}$/g,'').trim();
+    return detail&&detail!=='{}'?detail:'平台标记疑似克隆检测';
+  }
+  return '';
+}
+async function loadRecReason(rec,slot){
+  try{
+    let why=recReasonCache.get(String(rec.id));
+    if(why===undefined){
+      const d=await call('run_record_detail',{...sportBody(),record_id:rec.id});
+      why=recReason(d.data||{});
+      recReasonCache.set(String(rec.id),why);
+    }
+    if(slot.isConnected){
+      slot.textContent=why?'不合格原因：'+why:'不合格原因：平台未返回原因';
+      slot.classList.toggle('muted',!why);
+    }
+  }catch(e){
+    if(slot.isConnected){slot.textContent='不合格原因读取失败';slot.classList.add('muted');}
+  }
+}
 function renderMonth(){
   document.querySelectorAll('.mchip').forEach(b=>b.classList.toggle('on',Number(b.dataset.m)===recMonth));
   const m=recMonths[recMonth]||{};
@@ -1782,21 +1821,27 @@ function renderMonth(){
   const box=$('rec-list');
   if(!list.length){box.innerHTML='<div class="empty-tip">该月暂无记录</div>';return;}
   box.innerHTML=list.map((r,i)=>{
-    const ok=r.isQualified==='1';
+    const ok=r.isQualified==='1',why=ok?'':recReason(r);
     return `<div class="rec" data-r="${i}">
       <div class="ic">🏃</div>
-      <div class="m"><small>${esc(r.endTime||r.recordEndTime||'')}</small><b>${esc(r.recordMileage??'—')} km</b><span class="ra">📋 ${esc(r.raName||'')}</span></div>
+      <div class="m"><small>${esc(r.endTime||r.recordEndTime||'')}</small><b>${esc(r.recordMileage??'—')} km</b><span class="ra">📋 ${esc(r.raName||'')}</span>${why?`<span class="why">不合格原因：${esc(why)}</span>`:(ok?'':`<span class="why muted" data-reason-for="${i}">不合格原因读取中…</span>`)}</div>
       <span class="stamp ${ok?'ok':'no'}">${ok?'达 标':'不达标'}</span>
     </div>`;
   }).join('');
   box.querySelectorAll('.rec').forEach(el=>el.addEventListener('click',()=>openDetail(list[Number(el.dataset.r)])));
+  const pending=[];
+  box.querySelectorAll('.rec').forEach(el=>{
+    const i=Number(el.dataset.r),slot=el.querySelector('.why[data-reason-for]');
+    if(slot&&list[i])pending.push([list[i],slot]);
+  });
+  if(pending.length)(async()=>{for(const [rec,slot] of pending)await loadRecReason(rec,slot);})();
 }
 $('btn-refresh-rec').addEventListener('click',()=>{recMonth=0;loadRecords();});
 
 /* ── 详情页（run_record_detail + 高德轨迹） ── */
 async function openDetail(rec){
   show('detail');
-  const ok=rec.isQualified==='1';
+  const ok=rec.isQualified==='1',why=ok?'':recReason(rec);
   $('dt-km').innerHTML=esc(rec.recordMileage??'—')+'<i>公里</i>';
   $('dt-res').textContent=ok?'成绩合格':'成绩不合格';
   $('dt-res').className='res '+(ok?'ok':'no');
@@ -1820,7 +1865,8 @@ async function openDetail(rec){
     renderSpeedChart(r,series,d.speedField);
     renderCadenceChart(r,cad);
     const clone=String(r.remake||'').split('|')[0];
-    $('dt-msg').textContent=ok?'您已完成本次健跑,请继续加油!':(clone&&clone!=='0'?'疑似克隆检测标记':'本次成绩未达标');
+    const detailWhy=ok?'':(recReason(r)||why);
+    $('dt-msg').textContent=ok?'您已完成本次健跑,请继续加油!':(detailWhy?'不合格原因：'+detailWhy:(clone&&clone!=='0'?'疑似克隆检测标记':'本次成绩未达标（平台未返回不合格原因）'));
     $('dt-msg').className='dt-msg'+(ok?'':' no');
     renderDetailMap(r,series);
   }catch(e){$('dt-msg').textContent='详情加载失败：'+e.message;$('dt-msg').className='dt-msg no';}
