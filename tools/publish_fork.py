@@ -16,8 +16,9 @@ blob → tree → commit → 更新 ref，然后建 Release 并上传 zip 资产
 参数：
     --repo   默认 zsnmsl/moli-cloud-sports-new
     --branch 默认 main（自动探测仓库默认分支）
-    --tag    默认 v1.0
-    --asset  默认 dist/moli-v1.0.zip
+    --tag    默认 v1.4
+    --asset  默认 dist/moli-v1.4.zip
+    --notes-file Release 说明文件（Markdown），留空用内置说明
     --message 提交信息（不填自动生成）
 """
 from __future__ import annotations
@@ -138,9 +139,10 @@ def main() -> int:
     ap.add_argument("--token", default=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
     ap.add_argument("--repo", default=DEFAULT_REPO)
     ap.add_argument("--branch", default="")
-    ap.add_argument("--tag", default="v1.0")
-    ap.add_argument("--name", default="茉莉 · 云运动 v1.0")
-    ap.add_argument("--asset", default=str(ROOT.parent / "dist" / "moli-v1.0.zip"))
+    ap.add_argument("--tag", default="v1.4")
+    ap.add_argument("--name", default="茉莉 · 云运动 v1.4")
+    ap.add_argument("--asset", default=str(ROOT.parent / "dist" / "moli-v1.4.zip"))
+    ap.add_argument("--notes-file", default="", help="Release 说明 Markdown 文件；留空用内置说明")
     ap.add_argument("--message", default="")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--via", choices=["api", "git", "auto"], default="auto",
@@ -248,7 +250,7 @@ def main() -> int:
         log(f"tree {tree['sha'][:12]}")
 
         # ④ commit
-        message = args.message or f"release: v{args.tag.lstrip('v')} · 版本号 1.0、README 与许可证更新"
+        message = args.message or f"release: {args.tag}"
         status, commit = gh("POST", f"/repos/{args.repo}/git/commits", args.token, {
             "message": message, "tree": tree["sha"], "parents": [base_sha],
         })
@@ -273,6 +275,12 @@ def main() -> int:
         "首次运行会自动准备运行环境。\n\n"
         "许可证与免责声明见仓库根目录 `LICENSE` 与 README。\n"
     )
+    if args.notes_file:
+        notes_path = Path(args.notes_file)
+        if not notes_path.is_file():
+            raise SystemExit(f"找不到 Release 说明文件：{notes_path}")
+        notes = notes_path.read_text(encoding="utf-8")
+        log(f"使用 Release 说明：{notes_path}（{len(notes)} 字符）")
     try:
         status, rel = gh("POST", f"/repos/{args.repo}/releases", args.token, {
             "tag_name": args.tag, "name": args.name, "body": notes, "draft": False,
@@ -281,7 +289,9 @@ def main() -> int:
     except SystemExit as e:
         if "422" in str(e):
             status, rel = gh("GET", f"/repos/{args.repo}/releases/tags/{args.tag}", args.token)
-            log(f"Release {args.tag} 已存在，改为上传资产")
+            log(f"Release {args.tag} 已存在，更新说明并上传资产")
+            gh("PATCH", f"/repos/{args.repo}/releases/{rel['id']}", args.token,
+               {"name": args.name, "body": notes})
         else:
             raise
     log(f"Release：{rel.get('html_url') or rel.get('url')}")

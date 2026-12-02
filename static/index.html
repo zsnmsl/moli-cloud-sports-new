@@ -774,6 +774,40 @@ body.dark .greet .avatar{background:linear-gradient(145deg,#f4f6f7,#b9c2ca);colo
 .rec-head{border-radius:24px}
 .dt-map,.dr-map{border-radius:18px}
 .stamp{border-radius:7px}
+
+/* ── 设置页：折叠卡片（默认收起，点标题才展开） ── */
+.app-card.set-acc{padding:0;margin:0 0 14px}
+.set-acc>summary{display:flex;align-items:center;justify-content:space-between;gap:10px;list-style:none;cursor:pointer;padding:17px 18px;min-height:54px}
+.set-acc>summary::-webkit-details-marker{display:none}
+.set-acc>summary .v-label{flex:1;min-width:0;line-height:1.55;margin:0}
+.set-acc>summary .acc-chev{font-style:normal;font-size:11px;line-height:1;color:var(--muted);transform:rotate(-90deg);transition:transform .18s ease;flex:0 0 auto}
+.set-acc[open]>summary .acc-chev{transform:rotate(0)}
+.set-acc[open]>summary{padding-bottom:10px}
+.set-acc>.acc-body{padding:0 18px 18px}
+.set-acc>summary:hover .v-label{color:var(--ink)}
+
+/* ── 设置页：地图提供商 / 赞赏码 ── */
+#seg-map-provider{margin:2px 0 0}
+#seg-map-provider button{font-size:12.5px}
+.zan-tip{font-size:12px;line-height:1.8;color:var(--muted);margin:2px 0 12px}
+.zan-img{display:block;width:100%;max-width:260px;height:auto;margin:0 auto;border-radius:14px;border:1px solid var(--line);background:#fff}
+
+/* ── 开放地图（OSM 瓦片，自绘矢量层） ── */
+.osm-map{position:absolute;inset:0;overflow:hidden;background:#e9e7da;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+.osm-map.dragging{cursor:grabbing}
+.osm-world{position:absolute;inset:0;will-change:transform}
+.osm-tiles,.osm-marks,.osm-vec{position:absolute;inset:0}
+.osm-tiles img{position:absolute;left:0;top:0;user-select:none;-webkit-user-drag:none;pointer-events:none;background:#e9e7da}
+.osm-vec{overflow:visible;pointer-events:none}
+.osm-marks{pointer-events:none}
+.osm-mark{position:absolute;pointer-events:none;white-space:nowrap;line-height:1}
+.osm-attr{position:absolute;right:4px;bottom:3px;z-index:3;font:500 9px/1.3 var(--font-ui);color:#333;background:rgba(255,255,255,.72);padding:2px 5px;border-radius:4px;pointer-events:none}
+.osm-tip{position:absolute;left:50%;top:10px;transform:translateX(-50%);z-index:4;background:rgba(255,255,255,.95);color:#555;font:700 10.5px/1.5 var(--font-ui);padding:6px 10px;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.14);max-width:92%;text-align:center;pointer-events:none}
+body.dark .osm-map{background:#0d0d0d}
+body.dark .osm-tiles img{background:#0d0d0d}
+body.dark .osm-attr{background:rgba(0,0,0,.6);color:#ddd}
+body.dark .osm-tip{background:rgba(22,22,22,.94);color:#ddd}
+
   </style>
 </head>
 <body>
@@ -910,17 +944,20 @@ body.dark .greet .avatar{background:linear-gradient(145deg,#f4f6f7,#b9c2ca);colo
 
         <!-- 设置 -->
         <div class="view" id="view-set">
-          <div class="app-card">
-            <span class="v-label">多账号管理</span>
+          <details class="app-card set-acc">
+            <summary><span class="v-label">多账号管理</span><i class="acc-chev">▾</i></summary>
+            <div class="acc-body">
             <div class="set-hint">登录成功后自动加入账号库。点击“切换”即可使用对应账号的登录态和设备身份。</div>
             <div class="m-field" style="margin:10px 0 8px"><select id="account-switch-select" class="account-switch-select"><option value="">暂无账号</option></select></div>
             <div class="account-current" id="account-current">读取中…</div>
             <button class="m-btn sm gold" id="btn-account-add" style="width:100%;margin-top:9px">登录 / 添加新账号</button>
             <button class="m-btn sm danger" id="btn-account-delete-current" style="width:100%;margin-top:8px" disabled>删除当前账号（不删人脸）</button>
             <div class="set-info" id="account-state">读取中…</div>
-          </div>
-          <div class="app-card">
-            <span class="v-label">人脸方案</span>
+            </div>
+          </details>
+          <details class="app-card set-acc">
+            <summary><span class="v-label">人脸方案</span><i class="acc-chev">▾</i></summary>
+            <div class="acc-body">
             <div class="set-hint" id="face-hint">所有账号共用方案库；切换账号后仍可随时选择方案。</div>
             <div class="m-field"><select id="face-profile" class="face-profile-select"><option value="">暂无方案</option></select></div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
@@ -932,9 +969,11 @@ body.dark .greet .avatar{background:linear-gradient(145deg,#f4f6f7,#b9c2ca);colo
             <button class="m-btn sm" id="btn-add-face" style="width:100%">向当前方案批量添加照片</button>
             <button class="m-btn sm danger" id="btn-face-profile-delete" style="width:100%;margin-top:8px">删除当前方案（不删除照片文件）</button>
             <div class="set-hint">方案可自定义名称，例如“张三”“李四”。照片右上角 ✕ 仅从当前方案移除，不会删文件，也不影响其他方案。</div>
-          </div>
-          <div class="app-card">
-            <span class="v-label">跑步参数（每次提交都按这里生成轨迹）</span>
+            </div>
+          </details>
+          <details class="app-card set-acc">
+            <summary><span class="v-label">跑步参数（每次提交都按这里生成轨迹）</span><i class="acc-chev">▾</i></summary>
+            <div class="acc-body">
             <div class="set-hint" id="run-opt-hint">打点间隔固定 2 秒（平台按这个判），这里调配速、步频、步幅和拟真程度。</div>
             <div class="plan-row"><label>配速区间（min/km）</label>
               <div class="row2"><input id="ro-pace-min" inputmode="decimal" placeholder="6.8"><input id="ro-pace-max" inputmode="decimal" placeholder="8.2"></div>
@@ -1007,9 +1046,11 @@ body.dark .greet .avatar{background:linear-gradient(145deg,#f4f6f7,#b9c2ca);colo
             <div class="set-info" id="calib-state">用你自己在真机上跑过的一条记录，反推走线幅度、GPS 噪声，以及速度曲线的手感（逐点抖动 / 尖峰概率）。</div>
             <div class="set-info" id="preflight-state">自检会按平台口径核对：平均配速、步频、步幅、分段、采样间隔、GPS 跳点。</div>
             <div class="set-info" id="run-opt-state">—</div>
-          </div>
-          <div class="app-card">
-            <span class="v-label">自动跑步计划</span>
+            </div>
+          </details>
+          <details class="app-card set-acc" id="acc-plan">
+            <summary><span class="v-label">自动跑步计划</span><i class="acc-chev">▾</i></summary>
+            <div class="acc-body">
             <div class="set-hint" id="plan-hint">开启后本机按规则自动提交跑步；客户端退出就不再执行（不做后台常驻）。</div>
             <div class="plan-row">
               <label>模式</label>
@@ -1074,35 +1115,50 @@ body.dark .greet .avatar{background:linear-gradient(145deg,#f4f6f7,#b9c2ca);colo
               <button class="m-btn sm gold" id="btn-plan-now">立即跑一次</button>
             </div>
             <div class="set-info" id="plan-state">—</div>
-          </div>
-          <div class="app-card">
-            <span class="v-label">跑区轨迹绘制</span>
+            </div>
+          </details>
+          <details class="app-card set-acc" id="acc-draw">
+            <summary><span class="v-label">跑区轨迹绘制</span><i class="acc-chev">▾</i></summary>
+            <div class="acc-body">
             <div class="set-info" id="draw-state" style="border:0;padding:6px 0 0">选择跑区后在地图上逐点绘制轨迹并保存</div>
             <button class="m-btn sm gold" id="btn-open-draw" style="width:100%;margin-top:4px">进入绘制</button>
-          </div>
-          <div class="app-card">
-            <span class="v-label">地图与本地引擎</span>
-            <div class="set-row" style="margin-top:8px"><label>高德地图 Key</label><input id="set-amap-key" placeholder="Web端(JS API) Key"><small>仅存本机，用于详情轨迹与围栏绘制</small>
-              <button class="lnk" id="btn-amap-help" type="button">如何获取 Key ›</button>
-              <div class="set-hint" id="amap-help" hidden>
-                <ol class="tk-tut">
-                  <li>已打开高德开放平台控制台，登录（可用手机号注册）</li>
-                  <li>「应用示例 → 我的应用 → 创建新 Key」，产品名称随意填</li>
-                  <li>服务平台选「Web端(JS API)」，其余不要选</li>
-                  <li>「域名白名单」留空。本机是从 file:// 打开页面的，一旦填了白名单会报 INVALID_USER_DOMAIN</li>
-                  <li>提交后把 Key 和安全密钥（jscode）分别粘贴回上面两格，点「保存设置」</li>
-                </ol>
-              </div>
             </div>
-            <div class="set-row"><label>安全密钥</label><input id="set-amap-sec" placeholder="securityJsCode（可选）"></div>
+          </details>
+          <details class="app-card set-acc" id="acc-map">
+            <summary><span class="v-label">地图与本地引擎</span><i class="acc-chev">▾</i></summary>
+            <div class="acc-body">
+            <div class="set-row" style="margin-top:8px"><label>地图提供商</label>
+              <div class="seg" id="seg-map-provider" style="margin:2px 0 0">
+                <button type="button" data-p="osm">开放地图</button>
+                <button type="button" data-p="amap">高德地图</button>
+              </div>
+              <small id="map-provider-tip">开放地图（OpenStreetMap）无需 Key；显示与回填都按高德 GCJ-02 换算，轨迹位置与高德一致。</small>
+            </div>
+            <div id="amap-fields" hidden>
+              <div class="set-row"><label>高德地图 Key</label><input id="set-amap-key" placeholder="Web端(JS API) Key"><small>仅存本机，用于详情轨迹与围栏绘制；选高德时必填</small>
+                <button class="lnk" id="btn-amap-help" type="button">如何获取 Key ›</button>
+                <div class="set-hint" id="amap-help" hidden>
+                  <ol class="tk-tut">
+                    <li>已打开高德开放平台控制台，登录（可用手机号注册）</li>
+                    <li>「应用示例 → 我的应用 → 创建新 Key」，产品名称随意填</li>
+                    <li>服务平台选「Web端(JS API)」，其余不要选</li>
+                    <li>「域名白名单」留空。本机是从 file:// 打开页面的，一旦填了白名单会报 INVALID_USER_DOMAIN</li>
+                    <li>提交后把 Key 和安全密钥（jscode）分别粘贴回上面两格，点「保存设置」</li>
+                  </ol>
+                </div>
+              </div>
+              <div class="set-row"><label>安全密钥</label><input id="set-amap-sec" placeholder="securityJsCode（可选）"></div>
+            </div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px">
               <button class="m-btn sm" id="btn-save-set">保存设置</button>
               <button class="m-btn sm gold" id="btn-test">自检</button>
             </div>
             <div class="set-info" id="set-conn">未检测</div>
-          </div>
-          <div class="app-card">
-            <span class="v-label">上报版本号</span>
+            </div>
+          </details>
+          <details class="app-card set-acc">
+            <summary><span class="v-label">上报版本号</span><i class="acc-chev">▾</i></summary>
+            <div class="acc-body">
             <div class="set-row" style="margin-top:8px"><label>version</label><input id="set-version" placeholder="留空 = 用内置版本">
               <small>平台按这个头做版本闸门。官方升级后若「能登录却取不到跑区/记录」，可在此填上平台当前要求的版本（形如 3.6.8），保存后下一次请求即生效，不用重启。</small>
             </div>
@@ -1111,9 +1167,11 @@ body.dark .greet .avatar{background:linear-gradient(145deg,#f4f6f7,#b9c2ca);colo
               <button class="m-btn sm gold" id="btn-reset-version">恢复默认</button>
             </div>
             <div class="set-info" id="version-state" hidden></div>
-          </div>
-          <div class="app-card">
-            <span class="v-label">运行日志</span>
+            </div>
+          </details>
+          <details class="app-card set-acc">
+            <summary><span class="v-label">运行日志</span><i class="acc-chev">▾</i></summary>
+            <div class="acc-body">
             <div class="set-hint" id="log-hint">排障用：只读 logs/app.log 的尾部，不改动任何文件。</div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
               <button class="m-btn sm" id="btn-log-load">查看最近 200 行</button>
@@ -1121,34 +1179,48 @@ body.dark .greet .avatar{background:linear-gradient(145deg,#f4f6f7,#b9c2ca);colo
             </div>
             <div class="log-head" id="log-head" hidden><span id="log-file">—</span><span id="log-size">—</span></div>
             <div class="log-box" id="log-box" hidden></div>
-          </div>
-          <div class="app-card">
-            <span class="v-label">外观</span>
+            </div>
+          </details>
+          <details class="app-card set-acc">
+            <summary><span class="v-label">外观</span><i class="acc-chev">▾</i></summary>
+            <div class="acc-body">
             <div class="seg" id="seg-theme" style="grid-template-columns:1fr 1fr">
               <button type="button" data-t="light">全白</button>
               <button type="button" data-t="dark">全黑</button>
             </div>
             <div class="set-hint" id="theme-hint">全白 / 全黑两套配色，不影响提交逻辑。</div>
-          </div>
-          <div class="app-card">
-            <span class="v-label">关于</span>
-            <div class="ab-top"><b>茉莉 · 云运动</b><span class="pill gold">v1.0</span></div>
+            </div>
+          </details>
+          <details class="app-card set-acc">
+            <summary><span class="v-label">关于</span><i class="acc-chev">▾</i></summary>
+            <div class="acc-body">
+            <div class="ab-top"><b>茉莉 · 云运动</b><span class="pill gold">v1.4</span></div>
             <p class="ab-desc">校园跑步 App「云运动」的第三方桌面客户端，仅供学习交流与技术研究。账号、轨迹、照片等数据只存本机。</p>
             <button class="ab-url" id="btn-repo" type="button">github.com/zsnmsl/moli-cloud-sports-new</button>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px">
               <button class="m-btn sm gold" id="btn-repo-copy">复制地址</button>
               <button class="m-btn sm gold" id="btn-issues">提 Issue</button>
             </div>
-          </div>
-          <div class="app-card">
-            <span class="v-label">账号与本机文件</span>
+            </div>
+          </details>
+          <details class="app-card set-acc">
+            <summary><span class="v-label">账号与本机文件</span><i class="acc-chev">▾</i></summary>
+            <div class="acc-body">
             <div class="set-info" id="set-account">未登录</div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
               <button class="m-btn sm gold" id="btn-open-data">打开数据目录</button>
               <button class="m-btn sm gold" id="btn-open-exports">导出目录</button>
             </div>
             <button class="m-btn danger" id="btn-logout" style="margin-top:10px">退出登录并清除本机数据</button>
-          </div>
+            </div>
+          </details>
+          <details class="app-card set-acc" id="acc-zan" open>
+            <summary><span class="v-label">赞赏支持</span><i class="acc-chev">▾</i></summary>
+            <div class="acc-body">
+              <p class="zan-tip">若你感觉本项目对你有帮助，感谢赞助以支持开发者！</p>
+              <img class="zan-img" src="zan.jpg" alt="赞赏码">
+            </div>
+          </details>
         </div>
 
         <!-- 轨迹绘制 -->
@@ -1241,7 +1313,6 @@ let schools=[];let pollTimer=null;
 let relogged=false;
 let dtMap=null,drMap=null;
 let dtOverlays=[],drFenceOverlays=[];
-let dtSat=null,drSat=null;
 let drPoints=[],drMarkers=[],drLine=null,drFence=[],drCps=[],drDrawing=false,drChecked=false;
 
 const bridgeApi=()=>(window.pywebview&&window.pywebview.api)?window.pywebview.api:null;
@@ -1265,7 +1336,7 @@ function show(name){
   $(views[name]).classList.add('on');
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',t.dataset.v===name));
   if(name==='rec')loadRecords();
-  if(name==='set')fillSettings();
+  if(name==='set'){collapseSetCards();fillSettings();}
   if(name==='home')refreshTrackHint();
   if(name==='draw')initDrawView();
 }
@@ -1314,20 +1385,436 @@ async function checkConn(){
   }
 }
 
-/* ── 高德 SDK ── */
+/* ── 地图适配层：高德（GCJ-02）/ 开放地图 OSM（WGS-84 瓦片，显示时按 GCJ-02 对齐） ── */
+const MAP_OSM='osm',MAP_AMAP='amap';
+const OSM_TILE='https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+const SVGNS='http://www.w3.org/2000/svg';
+function mapProvider(){return cfg.map_provider===MAP_AMAP?MAP_AMAP:MAP_OSM;}
 function mapErr(box,msg){const d=document.createElement('div');d.className='map-err';d.textContent=msg;box.appendChild(d);}
 function mapClear(box){box.querySelectorAll('.map-err').forEach(e=>e.remove());}
 async function loadAMap(){
   if(window.AMap)return;
-  if(!cfg.amap_key)throw Error('请先在「设置」填入高德 Key');
+  if(!cfg.amap_key)throw Error('高德地图需要 Key：请在「设置 → 地图与本地引擎」填入 Web端(JS API) Key，或把地图提供商换成「开放地图」');
   if(cfg.amap_security)window._AMapSecurityConfig={securityJsCode:cfg.amap_security};
   await new Promise((res,rej)=>{
     const s=document.createElement('script');
     s.src='https://webapi.amap.com/maps?v=2.0&key='+encodeURIComponent(cfg.amap_key);
-    s.onload=res;s.onerror=()=>rej(Error('高德 SDK 加载失败'));
+    s.onload=res;s.onerror=()=>rej(Error('高德 SDK 加载失败，请检查网络或 Key 是否可用'));
     document.head.appendChild(s);
   });
 }
+
+/* GCJ-02 ⇄ WGS-84 换算：平台坐标与高德一样是 GCJ-02，OSM 瓦片是 WGS-84。
+   开放地图显示时把 GCJ-02 转成 WGS-84，点击回填时再转回 GCJ-02，
+   这样同一个点在「高德」和「开放地图」上落到同一个真实位置（误差米级）。 */
+const GCJ_A=6378245.0,GCJ_EE=0.00669342162296594323;
+function outOfChina(lng,lat){return !(lng>73.66&&lng<135.05&&lat>3.86&&lat<53.55);}
+function gcjTLat(x,y){
+  let r=-100+2*x+3*y+0.2*y*y+0.1*x*y+0.2*Math.sqrt(Math.abs(x));
+  r+=(20*Math.sin(6*x*Math.PI)+20*Math.sin(2*x*Math.PI))*2/3;
+  r+=(20*Math.sin(y*Math.PI)+40*Math.sin(y/3*Math.PI))*2/3;
+  r+=(160*Math.sin(y/12*Math.PI)+320*Math.sin(y*Math.PI/30))*2/3;
+  return r;
+}
+function gcjTLng(x,y){
+  let r=300+x+2*y+0.1*x*x+0.1*x*y+0.1*Math.sqrt(Math.abs(x));
+  r+=(20*Math.sin(6*x*Math.PI)+20*Math.sin(2*x*Math.PI))*2/3;
+  r+=(20*Math.sin(x*Math.PI)+40*Math.sin(x/3*Math.PI))*2/3;
+  r+=(150*Math.sin(x/12*Math.PI)+300*Math.sin(x/30*Math.PI))*2/3;
+  return r;
+}
+function wgs2gcj(lng,lat){
+  if(outOfChina(lng,lat))return[lng,lat];
+  let dLat=gcjTLat(lng-105,lat-35),dLng=gcjTLng(lng-105,lat-35);
+  const rad=lat/180*Math.PI;
+  let magic=Math.sin(rad);magic=1-GCJ_EE*magic*magic;
+  const sq=Math.sqrt(magic);
+  dLat=(dLat*180)/((GCJ_A*(1-GCJ_EE))/(magic*sq)*Math.PI);
+  dLng=(dLng*180)/(GCJ_A/sq*Math.cos(rad)*Math.PI);
+  return[lng+dLng,lat+dLat];
+}
+function gcj2wgs(lng,lat){
+  if(outOfChina(lng,lat))return[lng,lat];
+  let wlng=lng,wlat=lat;
+  for(let i=0;i<8;i++){
+    const g=wgs2gcj(wlng,wlat);
+    const dlng=lng-g[0],dlat=lat-g[1];
+    if(Math.abs(dlng)<1e-9&&Math.abs(dlat)<1e-9)break;
+    wlng+=dlng;wlat+=dlat;
+  }
+  return[wlng,wlat];
+}
+function lon2x(lng){return (lng+180)/360;}
+function lat2y(lat){
+  const s=Math.sin(Math.max(-85.05,Math.min(85.05,lat))*Math.PI/180);
+  return 0.5-Math.log((1+s)/(1-s))/(4*Math.PI);
+}
+function normToLngLat(x,y){
+  x=((x%1)+1)%1;y=Math.min(0.999999,Math.max(0.000001,y));
+  return{lng:x*360-180,lat:Math.atan(Math.sinh(Math.PI*(1-2*y)))*180/Math.PI};
+}
+function asList(v){return Array.isArray(v)?v.filter(Boolean):(v?[v]:[]);}
+function normPath(path){
+  return asList(path).map(p=>Array.isArray(p)?[Number(p[0]),Number(p[1])]:[Number(p&&p.lng),Number(p&&p.lat)])
+    .filter(p=>Number.isFinite(p[0])&&Number.isFinite(p[1]));
+}
+
+/* 覆盖物统一工厂：provider=amap 时包装高德对象，provider=osm 时用自绘 SVG/div */
+function amapShapeOpts(o){
+  const r={path:normPath(o.path)};
+  ['strokeColor','strokeWeight','strokeStyle','strokeOpacity','fillColor','fillOpacity','lineJoin','lineCap'].forEach(k=>{
+    if(o[k]!=null)r[k]=o[k];
+  });
+  r.bubble=!!o.bubble;
+  return r;
+}
+function makeOverlay(kind,opts){
+  if(mapProvider()===MAP_AMAP){
+    let raw;
+    if(kind==='marker'){
+      const off=opts.offset||{x:0,y:0};
+      raw=new AMap.Marker({position:normPath([opts.position])[0],content:opts.content||'',
+        offset:new AMap.Pixel(off.x||0,off.y||0),bubble:!!opts.bubble});
+    }else if(kind==='polygon'){
+      raw=new AMap.Polygon(amapShapeOpts(opts));
+    }else{
+      raw=new AMap.Polyline(amapShapeOpts(opts));
+    }
+    return{provider:MAP_AMAP,kind,raw,setPath(p){if(raw.setPath)raw.setPath(normPath(p));}};
+  }
+  return new OsmOverlay(kind,opts);
+}
+function mkPolyline(o){return makeOverlay('polyline',o);}
+function mkPolygon(o){return makeOverlay('polygon',o);}
+function mkMarker(o){return makeOverlay('marker',o);}
+
+class OsmOverlay{
+  constructor(kind,opts){
+    this.provider=MAP_OSM;this.kind=kind;this.opts=opts||{};
+    this.path=normPath(this.opts.path||[]);
+    this.position=this.opts.position?normPath([this.opts.position])[0]:null;
+    this.map=null;this.el=null;
+  }
+  setPath(p){this.path=normPath(p);if(this.el)this.render();}
+  attach(map){
+    this.map=map;
+    if(this.kind==='marker'){
+      const d=document.createElement('div');d.className='osm-mark';
+      d.innerHTML=this.opts.content||'';
+      this.el=d;map.markBox.appendChild(d);
+    }else{
+      const e=document.createElementNS(SVGNS,this.kind==='polygon'?'polygon':'polyline');
+      const o=this.opts;
+      e.setAttribute('fill',this.kind==='polygon'?(o.fillColor||'none'):'none');
+      if(this.kind==='polygon')e.setAttribute('fill-opacity',String(o.fillOpacity!=null?o.fillOpacity:.15));
+      e.setAttribute('stroke',o.strokeColor||'#111111');
+      e.setAttribute('stroke-width',String(o.strokeWeight!=null?o.strokeWeight:2));
+      e.setAttribute('stroke-linejoin',o.lineJoin||'round');
+      e.setAttribute('stroke-linecap',o.lineCap||'round');
+      if(o.strokeStyle==='dashed')e.setAttribute('stroke-dasharray','6 4');
+      this.el=e;map.svg.appendChild(e);
+    }
+    this.render();
+  }
+  detach(){
+    if(this.el&&this.el.parentNode)this.el.parentNode.removeChild(this.el);
+    this.el=null;this.map=null;
+  }
+  render(){
+    if(!this.map||!this.el)return;
+    const m=this.map;
+    if(this.kind==='marker'){
+      if(!this.position)return;
+      const s=m.screen(this.position),off=this.opts.offset||{x:0,y:0};
+      this.el.style.left=(s.x+(off.x||0))+'px';
+      this.el.style.top=(s.y+(off.y||0))+'px';
+      return;
+    }
+    const pts=this.path.map(p=>{const s=m.screen(p);return s.x.toFixed(1)+','+s.y.toFixed(1);}).join(' ');
+    this.el.setAttribute('points',pts);
+  }
+}
+
+class OsmMap{
+  constructor(el){
+    this.provider=MAP_OSM;this.el=el;
+    el.classList.add('osm-map');el.innerHTML='';
+    this.world=document.createElement('div');this.world.className='osm-world';
+    this.tileBox=document.createElement('div');this.tileBox.className='osm-tiles';
+    this.svg=document.createElementNS(SVGNS,'svg');
+    this.svg.setAttribute('class','osm-vec');
+    this.svg.setAttribute('width','100%');this.svg.setAttribute('height','100%');
+    this.markBox=document.createElement('div');this.markBox.className='osm-marks';
+    this.attr=document.createElement('div');this.attr.className='osm-attr';
+    this.tip=document.createElement('div');this.tip.className='osm-tip';this.tip.hidden=true;
+    this.world.append(this.tileBox,this.svg,this.markBox);
+    el.append(this.world,this.attr,this.tip);
+    this.center={lng:116.397,lat:39.908};
+    this.zoom=15;this.tiles=new Map();this.overlays=[];
+    this.clickCb=null;this.drag=null;
+    this.tileErrors=0;this.tileLoaded=0;this._ctx=null;
+    this.attr.textContent='© OpenStreetMap contributors';
+    this.bindEvents();
+    if(window.ResizeObserver){
+      this._ro=new ResizeObserver(()=>{if(this.el)this.render();});
+      this._ro.observe(el);
+    }
+    this.render();
+    setTimeout(()=>{if(this.el)this.render();},80);
+  }
+  size(){
+    const r=this.el.getBoundingClientRect();
+    return{w:Math.max(1,Math.round(r.width||this.el.clientWidth||300)),
+           h:Math.max(1,Math.round(r.height||this.el.clientHeight||300))};
+  }
+  makeCtx(){
+    const s=this.size(),W=256*Math.pow(2,this.zoom);
+    return{w:s.w,h:s.h,W,cx:lon2x(this.center.lng)*W,cy:lat2y(this.center.lat)*W};
+  }
+  screen(p){
+    const c=this._ctx||this.makeCtx();
+    const wl=gcj2wgs(p[0],p[1]);
+    return{x:lon2x(wl[0])*c.W-c.cx+c.w/2,y:lat2y(wl[1])*c.W-c.cy+c.h/2};
+  }
+  screenToWgs(sx,sy){
+    const c=this._ctx||this.makeCtx();
+    return normToLngLat((c.cx+sx-c.w/2)/c.W,(c.cy+sy-c.h/2)/c.W);
+  }
+  tileUrl(z,x,y){
+    return OSM_TILE.replace('{s}','abc'[(x+y)%3]).replace('{z}',z).replace('{x}',x).replace('{y}',y);
+  }
+  tileFailTip(){
+    if(this.tip&&this.tileErrors>=6&&this.tileLoaded===0){
+      this.tip.hidden=false;
+      this.tip.textContent='开放地图瓦片加载失败：当前网络可能访问不了 OpenStreetMap，可在「设置」里换成高德地图（需 Key）。';
+    }
+  }
+  renderTiles(c){
+    const zt=Math.max(2,Math.min(19,Math.round(this.zoom)));
+    const tilePx=256*Math.pow(2,this.zoom-zt),n=Math.pow(2,zt);
+    const left=c.cx-c.w/2,top=c.cy-c.h/2;
+    const minX=Math.floor(left/tilePx)-1,maxX=Math.floor((left+c.w)/tilePx)+1;
+    const minY=Math.max(0,Math.floor(top/tilePx)-1);
+    const maxY=Math.min(n-1,Math.floor((top+c.h)/tilePx)+1);
+    const keep=new Set();
+    for(let ty=minY;ty<=maxY;ty++){
+      for(let tx=minX;tx<=maxX;tx++){
+        const wx=((tx%n)+n)%n,key=zt+'/'+wx+'/'+ty;
+        keep.add(key);
+        let img=this.tiles.get(key);
+        if(!img){
+          img=document.createElement('img');
+          img.alt='';img.draggable=false;img.decoding='async';
+          img.src=this.tileUrl(zt,wx,ty);
+          img.addEventListener('load',()=>{
+            this.tileLoaded++;
+            if(this.tip)this.tip.hidden=true;
+          });
+          img.addEventListener('error',()=>{
+            img.dataset.bad='1';img.style.visibility='hidden';
+            this.tileErrors++;this.tileFailTip();
+          });
+          this.tileBox.appendChild(img);this.tiles.set(key,img);
+        }
+        img.style.width=tilePx+'px';img.style.height=tilePx+'px';
+        img.style.left=(tx*tilePx-left)+'px';
+        img.style.top=(ty*tilePx-top)+'px';
+      }
+    }
+    for(const [k,img] of [...this.tiles]){
+      if(!keep.has(k)){img.remove();this.tiles.delete(k);}
+    }
+  }
+  render(){
+    if(!this.el)return;
+    const c=this.makeCtx();this._ctx=c;
+    this.renderTiles(c);
+    this.overlays.forEach(o=>{try{o.render();}catch(e){}});
+  }
+  panBy(dx,dy){
+    const c=this.makeCtx();
+    this.center=normToLngLat((c.cx-dx)/c.W,(c.cy-dy)/c.W);
+    this.render();
+  }
+  zoomAt(sx,sy,dz){
+    const c=this.makeCtx();
+    const nx=(c.cx+sx-c.w/2)/c.W,ny=(c.cy+sy-c.h/2)/c.W;
+    this.zoom=Math.min(19,Math.max(3,this.zoom+dz));
+    const W=256*Math.pow(2,this.zoom);
+    this.center=normToLngLat((nx*W-(sx-c.w/2))/W,(ny*W-(sy-c.h/2))/W);
+    this.render();
+  }
+  emitClick(e){
+    if(!this.clickCb)return;
+    const r=this.el.getBoundingClientRect();
+    const wl=this.screenToWgs(e.clientX-r.left,e.clientY-r.top);
+    const g=wgs2gcj(wl.lng,wl.lat);
+    this.clickCb(g[0],g[1]);
+  }
+  bindEvents(){
+    const el=this.el;
+    el.addEventListener('pointerdown',e=>{
+      if(e.button!=null&&e.button!==0)return;
+      this.drag={x:e.clientX,y:e.clientY,moved:false};
+      try{el.setPointerCapture(e.pointerId);}catch(err){}
+      el.classList.add('dragging');
+    });
+    el.addEventListener('pointermove',e=>{
+      if(!this.drag)return;
+      const dx=e.clientX-this.drag.x,dy=e.clientY-this.drag.y;
+      if(Math.abs(dx)+Math.abs(dy)>4)this.drag.moved=true;
+      if(this.drag.moved)this.world.style.transform='translate('+dx+'px,'+dy+'px)';
+    });
+    const end=e=>{
+      if(!this.drag)return;
+      const st=this.drag;this.drag=null;
+      el.classList.remove('dragging');
+      this.world.style.transform='';
+      const dx=e.clientX-st.x,dy=e.clientY-st.y;
+      if(st.moved)this.panBy(dx,dy);
+      else this.emitClick(e);
+    };
+    el.addEventListener('pointerup',end);
+    el.addEventListener('pointercancel',()=>{
+      if(!this.drag)return;
+      this.drag=null;el.classList.remove('dragging');this.world.style.transform='';
+    });
+    el.addEventListener('wheel',e=>{
+      e.preventDefault();
+      const r=el.getBoundingClientRect();
+      this.zoomAt(e.clientX-r.left,e.clientY-r.top,e.deltaY>0?-0.5:0.5);
+    },{passive:false});
+    el.addEventListener('dblclick',e=>{
+      const r=el.getBoundingClientRect();
+      this.zoomAt(e.clientX-r.left,e.clientY-r.top,0.8);
+    });
+  }
+  add(ovs){
+    asList(ovs).forEach(o=>{
+      if(!o||o.provider!==MAP_OSM||this.overlays.indexOf(o)>=0)return;
+      this.overlays.push(o);o.attach(this);
+    });
+  }
+  remove(ovs){
+    asList(ovs).forEach(o=>{
+      if(!o)return;
+      const i=this.overlays.indexOf(o);
+      if(i>=0)this.overlays.splice(i,1);
+      if(o.detach)o.detach();
+    });
+  }
+  setFitView(ovs,imm,pad){
+    const list=asList(ovs).length?asList(ovs):this.overlays;
+    const pts=[];
+    list.forEach(o=>{
+      (o.path||[]).forEach(p=>pts.push(p));
+      if(o.position)pts.push(o.position);
+    });
+    if(!pts.length)return;
+    const p=Array.isArray(pad)?pad:[40,40,40,40];
+    const {w,h}=this.size();
+    let minx=Infinity,maxx=-Infinity,miny=Infinity,maxy=-Infinity;
+    pts.forEach(pt=>{
+      const wl=gcj2wgs(pt[0],pt[1]),x=lon2x(wl[0]),y=lat2y(wl[1]);
+      if(x<minx)minx=x;if(x>maxx)maxx=x;
+      if(y<miny)miny=y;if(y>maxy)maxy=y;
+    });
+    const availW=Math.max(60,w-p[1]-p[3]),availH=Math.max(60,h-p[0]-p[2]);
+    let z=17;
+    if(maxx-minx>1e-9||maxy-miny>1e-9){
+      const zx=maxx-minx>1e-9?Math.log2(availW/(256*(maxx-minx))):19;
+      const zy=maxy-miny>1e-9?Math.log2(availH/(256*(maxy-miny))):19;
+      z=Math.min(zx,zy)-0.1;
+    }
+    this.zoom=Math.min(19,Math.max(3,z));
+    this.center=normToLngLat((minx+maxx)/2,(miny+maxy)/2);
+    this.render();
+  }
+  on(ev,cb){if(ev==='click')this.clickCb=cb;}
+  toggleSatellite(){return false;}   // 开放地图没有卫星底图，按钮在设置里已隐藏
+  destroy(){
+    try{this.overlays.slice().forEach(o=>o.detach());}catch(e){}
+    this.overlays=[];
+    this.tiles.forEach(img=>img.remove());this.tiles.clear();
+    if(this._ro){try{this._ro.disconnect();}catch(e){}this._ro=null;}
+    if(this.el){this.el.classList.remove('osm-map');this.el.innerHTML='';}
+    this.el=null;this.clickCb=null;
+  }
+}
+
+class AmapView{
+  constructor(el){
+    this.provider=MAP_AMAP;this.el=el;
+    el.classList.remove('osm-map');el.innerHTML='';
+    this.map=new AMap.Map(el,{zoom:17,mapStyle:'amap://styles/light'});
+    this.sat=null;this._clickBound=false;
+  }
+  add(ovs){
+    const list=asList(ovs).filter(o=>o&&o.provider===MAP_AMAP&&o.raw);
+    if(list.length)this.map.add(list.map(o=>o.raw));
+  }
+  remove(ovs){
+    const list=asList(ovs).filter(o=>o&&o.provider===MAP_AMAP&&o.raw);
+    if(list.length)this.map.remove(list.map(o=>o.raw));
+  }
+  setFitView(ovs,imm,pad){
+    const list=asList(ovs).filter(o=>o&&o.provider===MAP_AMAP&&o.raw);
+    if(!list.length)return;
+    this.map.setFitView(list.map(o=>o.raw),!!imm,pad||[40,40,40,40]);
+  }
+  on(ev,cb){
+    this.map.on(ev,e=>{
+      const ll=e&&e.lnglat;if(!ll)return;
+      const lng=ll.getLng?ll.getLng():ll.lng,lat=ll.getLat?ll.getLat():ll.lat;
+      if(Number.isFinite(lng)&&Number.isFinite(lat))cb(lng,lat);
+    });
+  }
+  toggleSatellite(){
+    if(this.sat){this.map.remove(this.sat);this.sat=null;return false;}
+    this.sat=new AMap.TileLayer.Satellite();this.map.add(this.sat);return true;
+  }
+  destroy(){
+    try{this.map.destroy();}catch(e){}
+    if(this.el){this.el.innerHTML='';}
+    this.el=null;
+  }
+}
+
+async function ensureMap(which){
+  const want=mapProvider(),isDt=which==='dt';
+  const box=$(isDt?'dt-map-box':'dr-map-box');
+  if(!box)throw Error('地图容器不存在');
+  let m=isDt?dtMap:drMap;
+  if(m&&m.provider!==want){
+    m.destroy();
+    if(isDt){dtMap=null;dtOverlays=[];}
+    else{drMap=null;drFenceOverlays=[];drReset();}
+    m=null;
+  }
+  if(!m){
+    mapClear(box);
+    if(want===MAP_AMAP){
+      await loadAMap();
+      m=new AmapView(box);
+    }else{
+      m=new OsmMap(box);
+    }
+    if(isDt)dtMap=m;else drMap=m;
+    if(!isDt)m.on('click',(lng,lat)=>onDrClick(lng,lat));
+  }
+  syncSatButtons();
+  return m;
+}
+function syncSatButtons(){
+  const show=mapProvider()===MAP_AMAP;
+  [['btn-dr-sat','dr'],['btn-dt-sat','dt']].forEach(pair=>{
+    const b=$(pair[0]);if(!b)return;
+    const m=pair[1]==='dr'?drMap:dtMap;
+    b.hidden=!show;
+    b.textContent=(show&&m&&m.sat)?'标准':'卫星';
+  });
+}
+
 
 /* ── 登录（保存登录信息，重开自动刷新） ── */
 let selSchool=null;
@@ -1612,7 +2099,11 @@ async function refreshTrackHint(){
   hint.textContent=`${d.missing.length} 个跑区还没有轨迹文件：${d.missing.join('、')}。跑步前请先绘制并保存。`;
   hint.hidden=btn.hidden=false;
 }
-$('btn-track-draw').addEventListener('click',()=>show('set'));
+$('btn-track-draw').addEventListener('click',()=>{
+  show('set');
+  const acc=$('acc-draw');
+  if(acc){acc.open=true;setTimeout(()=>acc.scrollIntoView({block:'center'}),60);}
+});
 $('btn-amap-help').addEventListener('click',()=>{
   const h=$('amap-help');
   h.hidden=!h.hidden;
@@ -2003,10 +2494,10 @@ function renderCadenceChart(r,cad){
 }
 async function renderDetailMap(r,series){
   const box=$('dt-map-box');
-  try{await loadAMap();}catch(e){mapErr(box,e.message);return;}
   mapClear(box);
-  if(!dtMap)dtMap=new AMap.Map('dt-map-box',{zoom:17,mapStyle:'amap://styles/light'});
-  if(dtOverlays.length){dtMap.remove(dtOverlays);dtOverlays=[];}
+  let map;
+  try{map=await ensureMap('dt');}catch(e){mapErr(box,e.message);return;}
+  if(dtOverlays.length){map.remove(dtOverlays);dtOverlays=[];}
   const pts=(r.pointsList||[]).map(p=>{const[lng,lat]=String(p.point).split(',').map(Number);
     return{lng,lat,m:Number(p.runMileage),t:Number(p.runTime)};})
     .filter(p=>Number.isFinite(p.lng)&&Number.isFinite(p.lat));
@@ -2036,34 +2527,32 @@ async function renderDetailMap(r,series){
     const raw=sm[i-1]!=null?sm[i-1]:series.avg;
     const t=mx>mn?Math.min(Math.max((raw-mn)/(mx-mn),0),1):.5;
     const v=mn+(mx-mn)*(Math.round(t*5)/5);        // 6 档色阶，避免逐段跳色
-    ov.push(new AMap.Polyline({path:[[pts[i-1].lng,pts[i-1].lat],[pts[i].lng,pts[i].lat]],strokeColor:speedColor(v,mn,mx),strokeWeight:6,lineJoin:'round',lineCap:'round',bubble:true}));
+    ov.push(mkPolyline({path:[[pts[i-1].lng,pts[i-1].lat],[pts[i].lng,pts[i].lat]],strokeColor:speedColor(v,mn,mx),strokeWeight:6,lineJoin:'round',lineCap:'round',bubble:true}));
   }
   const first=pts[0],last=pts[pts.length-1];
-  const flag=(p,txt)=>new AMap.Marker({position:[p.lng,p.lat],content:`<div style="background:#16283a;color:#fff;font:700 11px var(--font-ui);padding:3px 7px;border-radius:6px">${txt}</div>`,offset:new AMap.Pixel(-12,-12),bubble:true});
+  const flag=(p,txt)=>mkMarker({position:[p.lng,p.lat],content:`<div style="background:#16283a;color:#fff;font:700 11px var(--font-ui);padding:3px 7px;border-radius:6px">${txt}</div>`,offset:{x:-12,y:-12},bubble:true});
   ov.push(flag(first,'始'),flag(last,'终'));
   (r.manageList||[]).forEach(m=>{
     const[lng,lat]=String(m.point).split(',').map(Number);
     if(!Number.isFinite(lng))return;
-    ov.push(new AMap.Marker({position:[lng,lat],content:'<div style="width:16px;height:16px;border-radius:50%;background:#111111;border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35)"></div>',offset:new AMap.Pixel(-8,-8),bubble:true}));
+    ov.push(mkMarker({position:[lng,lat],content:'<div style="width:16px;height:16px;border-radius:50%;background:#111111;border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35)"></div>',offset:{x:-8,y:-8},bubble:true}));
   });
-  dtMap.add(ov);dtOverlays.push(...ov);
-  dtMap.setFitView(ov,false,[40,40,40,40]);
+  map.add(ov);dtOverlays.push(...ov);
+  map.setFitView(ov,false,[40,40,40,40]);
 }
 
 /* ── 人脸照片 ── */
 function bindSat(btn,which){
   $(btn).addEventListener('click',()=>{
-    const map=which==='dr'?drMap:dtMap;if(!map||!window.AMap)return;
-    if(which==='dr'){
-      if(drSat){drMap.remove(drSat);drSat=null;$(btn).textContent='卫星';}
-      else{drSat=new AMap.TileLayer.Satellite();drMap.add(drSat);$(btn).textContent='标准';}
-    }else{
-      if(dtSat){dtMap.remove(dtSat);dtSat=null;$(btn).textContent='卫星';}
-      else{dtSat=new AMap.TileLayer.Satellite();dtMap.add(dtSat);$(btn).textContent='标准';}
-    }
+    const map=which==='dr'?drMap:dtMap;
+    if(!map)return;
+    const on=map.toggleSatellite();
+    $(btn).textContent=on?'标准':'卫星';
+    $(btn).classList.toggle('on',!!on);
   });
 }
 bindSat('btn-dr-sat','dr');bindSat('btn-dt-sat','dt');
+syncSatButtons();   // 开放地图没有卫星底图，先把按钮收起来
 function updateFaceHint(){
   const h=$('face-hint');
   const current=faceProfiles.find(p=>p.name===faceActive);
@@ -2239,7 +2728,10 @@ $('btn-open-draw').addEventListener('click',()=>{
   if(!session){show('login');return;}
   show('draw');
 });
-$('btn-draw-back').addEventListener('click',()=>show('set'));
+$('btn-draw-back').addEventListener('click',()=>{
+  show('set');
+  const acc=$('acc-draw');if(acc)acc.open=true;
+});
 async function initDrawView(){
   refreshRouteHealth();
   const areas=session?.run_areas||[];
@@ -2254,17 +2746,17 @@ async function drawFence(){
   if(!a)return;
   $('dr-name').value=a.raName||'';
   const drBox=$('dr-map-box');
-  try{await loadAMap();}catch(e){mapErr(drBox,e.message);$('dr-hud').textContent='地图不可用';return;}
   mapClear(drBox);
-  if(!drMap){drMap=new AMap.Map('dr-map-box',{zoom:17,mapStyle:'amap://styles/light'});drMap.on('click',onDrClick);}
-  if(drFenceOverlays.length){drMap.remove(drFenceOverlays);}
+  let map;
+  try{map=await ensureMap('dr');}catch(e){mapErr(drBox,e.message);$('dr-hud').textContent='地图不可用';return;}
+  if(drFenceOverlays.length){map.remove(drFenceOverlays);}
   drFenceOverlays=[];drFence=[];drCps=[];
   const parse=s=>String(s||'').split('|').map(v=>{const[lng,lat]=v.split(',').map(Number);return[lng,lat];}).filter(p=>Number.isFinite(p[0])&&Number.isFinite(p[1]));
   drFence=parse(a.fence);drCps=parse(a.points);
-  if(drFence.length>2)drFenceOverlays.push(new AMap.Polygon({path:drFence,strokeColor:'#111111',strokeWeight:2,strokeStyle:'dashed',fillColor:'#111111',fillOpacity:.08,bubble:true}));
-  drCps.forEach((p,i)=>drFenceOverlays.push(new AMap.Marker({position:p,content:`<div style="width:20px;height:20px;border-radius:50%;background:#555555;color:#fff;font:700 10px sans-serif;display:grid;place-items:center;border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.3)">${i+1}</div>`,offset:new AMap.Pixel(-10,-10),bubble:true})));
-  drMap.add(drFenceOverlays);
-  if(drFence.length||drCps.length)drMap.setFitView(drFenceOverlays,false,[30,30,30,30]);
+  if(drFence.length>2)drFenceOverlays.push(mkPolygon({path:drFence,strokeColor:'#111111',strokeWeight:2,strokeStyle:'dashed',fillColor:'#111111',fillOpacity:.08,bubble:true}));
+  drCps.forEach((p,i)=>drFenceOverlays.push(mkMarker({position:p,content:`<div style="width:20px;height:20px;border-radius:50%;background:#555555;color:#fff;font:700 10px sans-serif;display:grid;place-items:center;border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.3)">${i+1}</div>`,offset:{x:-10,y:-10},bubble:true})));
+  map.add(drFenceOverlays);
+  if(drFence.length||drCps.length)map.setFitView(drFenceOverlays,false,[30,30,30,30]);
 }
 async function queryTrack(){
   const a=(session?.run_areas||[])[Number($('dr-area').value)];if(!a)return;
@@ -2283,16 +2775,14 @@ async function queryTrack(){
 function addDrPoint(lng,lat){
   if(!drMap)return;
   drPoints.push([lng,lat]);
-  const m=new AMap.Marker({position:[lng,lat],content:'<div style="width:10px;height:10px;border-radius:50%;background:#444444;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.4)"></div>',offset:new AMap.Pixel(-5,-5)});
+  const m=mkMarker({position:[lng,lat],content:'<div style="width:10px;height:10px;border-radius:50%;background:#444444;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.4)"></div>',offset:{x:-5,y:-5}});
   drMarkers.push(m);drMap.add(m);
-  if(drLine)drLine.setPath(drPoints);else{drLine=new AMap.Polyline({path:drPoints,strokeColor:'#444444',strokeWeight:4,bubble:true});drMap.add(drLine);}
+  if(drLine)drLine.setPath(drPoints);else{drLine=mkPolyline({path:drPoints,strokeColor:'#444444',strokeWeight:4,bubble:true});drMap.add(drLine);}
   drChecked=false;$('btn-dr-save').disabled=true;
   $('dr-hud').textContent=drPoints.length+' 个点';
 }
-function onDrClick(ev){
+function onDrClick(lng,lat){
   if(!drDrawing)return;
-  const ll=ev&&ev.lnglat;if(!ll)return;
-  const lng=ll.getLng?ll.getLng():ll.lng,lat=ll.getLat?ll.getLat():ll.lat;
   if(!Number.isFinite(lng)||!Number.isFinite(lat))return;
   addDrPoint(lng,lat);
 }
@@ -2343,9 +2833,32 @@ $('btn-dr-save').addEventListener('click',async()=>{
 });
 
 /* ── 设置 ── */
+/* 设置项默认是收起来的：进设置页时统一折叠，点标题才展开。
+   只有最下面的「赞赏支持」保持展开，不用再点一下。 */
+function collapseSetCards(){
+  document.querySelectorAll('#view-set details.set-acc').forEach(d=>{d.open=d.id==='acc-zan';});
+}
+function renderMapProvider(){
+  const p=mapProvider();
+  document.querySelectorAll('#seg-map-provider button').forEach(b=>b.classList.toggle('on',b.dataset.p===p));
+  const fields=$('amap-fields');if(fields)fields.hidden=p!==MAP_AMAP;
+  syncSatButtons();
+  const tip=$('map-provider-tip');
+  if(tip){
+    tip.style.color='';
+    tip.textContent=p===MAP_AMAP
+      ?'高德地图需要 Web端(JS API) Key（安全密钥可选）才能显示轨迹；Key 只存本机，不会上传。'
+      :'开放地图（OpenStreetMap）无需 Key；显示与回填都按高德 GCJ-02 换算，轨迹位置与高德一致。';
+  }
+}
+document.querySelectorAll('#seg-map-provider button').forEach(b=>b.addEventListener('click',()=>{
+  cfg.map_provider=b.dataset.p;
+  renderMapProvider();
+}));
 function fillSettings(){
   $('set-amap-key').value=cfg.amap_key||'';
   $('set-amap-sec').value=cfg.amap_security||'';
+  renderMapProvider();
   renderFaces();updateFaceHint();fillVersion();applyTheme();loadPlan(true);loadRunOptions(true);loadAccounts();
   if(session)$('set-account').innerHTML=`<b>${esc(session.realName||session.user)}</b>（${esc(session.user)}）<br>`
     +`学校编码 ${esc(session.school_code)} · 跑区 ${(session.run_areas||[]).length} 个<br>`
@@ -2353,10 +2866,18 @@ function fillSettings(){
   else $('set-account').textContent='未登录';
 }
 $('btn-save-set').addEventListener('click',async()=>{
-  cfg={amap_key:$('set-amap-key').value.trim(),amap_security:$('set-amap-sec').value.trim()};
+  const prov=mapProvider();
+  cfg={...cfg,amap_key:$('set-amap-key').value.trim(),amap_security:$('set-amap-sec').value.trim(),map_provider:prov};
   localStorage.setItem(LS.cfg,JSON.stringify(cfg));
-  if(dtMap){dtMap.destroy();dtMap=null;dtSat=null;}
-  if(drMap){drMap.destroy();drMap=null;drSat=null;drReset();}
+  if(dtMap){dtMap.destroy();dtMap=null;}
+  dtOverlays=[];
+  if(drMap){drMap.destroy();drMap=null;}
+  drFenceOverlays=[];drReset();
+  renderMapProvider();
+  if(prov===MAP_AMAP&&!cfg.amap_key){
+    const tip=$('map-provider-tip');
+    if(tip){tip.style.color='var(--err)';tip.textContent='已保存，但高德地图还缺 Key：填入 Key 后保存才会显示轨迹，也可以直接换回「开放地图」。';}
+  }
   const b=$('btn-save-set');b.textContent='已保存 ✓';setTimeout(()=>b.textContent='保存设置',1200);
   checkConn();
 });
@@ -2729,6 +3250,7 @@ async function loadPlan(fill){
 $('sel-plan-mode').addEventListener('change',()=>planSwitchUi($('sel-plan-mode').value));
 $('btn-plan-goto').addEventListener('click',()=>{
   show('set');
+  const acc=$('acc-plan');if(acc)acc.open=true;
   setTimeout(()=>{const b=$('btn-plan-save');if(b)b.scrollIntoView({block:'center'});},140);
 });
 $('btn-plan-save').addEventListener('click',async()=>{
