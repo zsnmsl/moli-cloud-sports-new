@@ -370,6 +370,9 @@ class TrackUploadRequest(BaseModel):
     school_code: str
     ra_name: str
     track: list
+    track_label: str = ""
+    # 兼容 sdk/CLI 的旧行为：默认覆盖基础轨迹；界面新增轨迹时显式传 False
+    overwrite: bool = True
 
 
 class PreflightRequest(BaseModel):
@@ -1057,18 +1060,78 @@ async def api_track_upload(req: TrackUploadRequest):
         if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
             raise AppError(f"第 {idx} 个点坐标越界")
         cleaned.append([lon, lat])
-    tracks_dir = Path(__file__).resolve().parent / "data" / "tracks" / req.school_code
+
+    ra_name = req.ra_name.strip()
+    school_code = req.school_code.strip()
+    if not ra_name or not school_code:
+        raise AppError("school_code / ra_name 不能为空")
+    tracks_dir = Path(__file__).resolve().parent / "data" / "tracks" / school_code
     tracks_dir.mkdir(parents=True, exist_ok=True)
-    target = tracks_dir / f"{req.ra_name}.json"
+
+    existing = []
+    try:
+        existing = track_gen.choose_json_files_by_ra_name(ra_name, str(tracks_dir), strict=True)
+    except (FileNotFoundError, ValueError):
+        existing = []
+
+    if req.overwrite and existing:
+        # 覆盖该跑区第一条（旧版基础轨迹），文件名保持不变
+        target = Path(existing[0])
+    else:
+        base = tracks_dir / f"{ra_name}.json"
+        if not base.exists():
+            target = base
+        else:
+            label = (req.track_label or "").strip()
+            if label and label.casefold() != ra_name.casefold():
+                for ch in ("/", "\\"):
+                    if ch in label:
+                        raise AppError("轨迹名称不能含路径分隔符")
+                label = "".join(
+                    c for c in label
+                    if ord(c) >= 32 and c not in '<>:"|?*'
+                ).strip()[:40].strip(". ")
+                if not label:
+                    label = ""
+            else:
+                label = ""
+            if label:
+                stem = f"{ra_name}__{label}"
+                target = tracks_dir / f"{stem}.json"
+                n = 2
+                while target.exists():
+                    target = tracks_dir / f"{stem}-{n}.json"
+                    n += 1
+            else:
+                n = 2
+                while (tracks_dir / f"{ra_name}__{n}.json").exists():
+                    n += 1
+                target = tracks_dir / f"{ra_name}__{n}.json"
+
     target.write_text(_json.dumps(cleaned, ensure_ascii=False), encoding="utf-8")
 
+    all_files = []
+    try:
+        all_files = [
+            Path(p).stem
+            for p in track_gen.choose_json_files_by_ra_name(
+                ra_name, str(tracks_dir), strict=True
+            )
+        ]
+    except (FileNotFoundError, ValueError):
+        all_files = [target.stem]
+
     logger.info(
-        "[/track/upload] school=%s ra=%s points=%d -> %s",
-        req.school_code, req.ra_name, len(cleaned), target,
+        "[/track/upload] school=%s ra=%s label=%s points=%d -> %s（该跑区共 %d 条）",
+        school_code, ra_name, req.track_label or "-", len(cleaned), target,
+        len(all_files),
     )
     return {
-        "school_code": req.school_code,
-        "ra_name": req.ra_name,
+        "school_code": school_code,
+        "ra_name": ra_name,
         "path": str(target),
+        "file": target.stem,
+        "files": all_files,
+        "count": len(all_files),
         "points": len(cleaned),
     }

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import math
 import os
@@ -260,25 +261,96 @@ def compute_pace_min_per_km(distance_m: float, duration_s: float) -> float:
     return (duration_s / 60.0) / (distance_m / 1000.0)
 
 
-def choose_json_file_by_ra_name(ra_name: str, json_dir: str) -> str:
+def _variant_int(key: str) -> int:
+    """把账号标识（学校:学号）稳定地映射成一个整数。
+
+    不用 Python 内置 hash()：它带随机盐，同一个人重启进程会变。
+    用 blake2s 保证同账号每次拿到同一套起点/方向/车道，不同账号尽量分开。
     """
-    按跑区名称匹配 tracks/{school_code}/ 下的轨迹文件。
+    if not key:
+        return 0
+    return int.from_bytes(
+        hashlib.blake2s(key.encode("utf-8"), digest_size=8).digest(),
+        "big",
+    )
+
+
+def reverse_closed_route(points: Sequence[GPSPoint]) -> List[GPSPoint]:
+    """反转闭合轨迹的方向（顺跑/逆跑）。"""
+    pts = list(points)
+    if len(pts) < 3:
+        return pts
+    closed = pts[0] == pts[-1]
+    core = pts[:-1] if closed else pts
+    core = list(reversed(core))
+    if closed:
+        core.append(core[0])
+    return core
+
+
+def rotate_closed_route(points: Sequence[GPSPoint], offset: int) -> List[GPSPoint]:
+    """把一个闭合轨迹旋转到指定起点（最后一点仍与起点重合）。
+
+    用来让每次跑步从跑道上的不同位置出发：起点不同，整条上报轨迹的
+    经纬度序列就不同，不会几个人都从同一个点开始。
+    """
+    pts = list(points)
+    if len(pts) < 3:
+        return pts
+    closed = pts[0] == pts[-1]
+    core = pts[:-1] if closed else pts
+    if len(core) < 2:
+        return pts
+    offset %= len(core)
+    rotated = core[offset:] + core[:offset]
+    if closed:
+        rotated.append(rotated[0])
+    return rotated
+
+
+def _track_file_matches_area(file_name: str, ra_name: str) -> bool:
+    """判断轨迹文件名是否属于某个跑区。
+
+    约定：
+    - ``<跑区>.json``：该跑区的第一条/旧版轨迹；
+    - ``<跑区>__<任意后缀>.json``：同一跑区的多条轨迹。
+    """
+    stem = Path(file_name).stem.strip().casefold()
+    area = ra_name.strip().casefold()
+    if not stem or not area:
+        return False
+    return stem == area or stem.startswith(area + "__")
+
+
+def choose_json_files_by_ra_name(ra_name: str, json_dir: str, strict: bool = False) -> List[str]:
+    """返回某个跑区下全部匹配的轨迹文件（按文件名排序）。
+
+    同一个跑区可以有多条轨迹：``操场.json``、``操场__2.json``、
+    ``操场__备用.json`` 都会被识别。跑步时由调用方随机选一条。
+
+    strict=True 时只认专属文件，不落到 ``通用.json`` / ``default.json``，
+    用于保存/统计当前跑区自己的多条轨迹。
     """
     if not os.path.isdir(json_dir):
         raise FileNotFoundError(f"轨迹目录不存在: {json_dir}，请为该学校配置轨迹文件")
     files = sorted(
-        (f for f in os.listdir(json_dir) if f.casefold().endswith(".json")),
+        (
+            f for f in os.listdir(json_dir)
+            if f.casefold().endswith(".json")
+            and os.path.isfile(os.path.join(json_dir, f))
+        ),
         key=str.casefold,
     )
     if not files:
         raise FileNotFoundError(f"轨迹目录为空: {json_dir}")
-    normalized_ra_name = ra_name.strip().casefold()
-    exact_matches = [
-        f for f in files
-        if Path(f).stem.casefold() == normalized_ra_name
-    ]
+
+    exact_matches = [f for f in files if _track_file_matches_area(f, ra_name)]
     if exact_matches:
-        return os.path.join(json_dir, exact_matches[0])
+        return [os.path.join(json_dir, f) for f in exact_matches]
+    if strict:
+        raise FileNotFoundError(f"跑区没有专属轨迹文件: {ra_name}，目录: {json_dir}")
+
+    normalized_ra_name = ra_name.strip().casefold()
     contained_matches = [
         f for f in files
         if Path(f).stem.casefold() in normalized_ra_name
@@ -290,16 +362,24 @@ def choose_json_file_by_ra_name(ra_name: str, json_dir: str) -> str:
             if len(Path(f).stem) == longest_length
         ]
         if len(longest_matches) == 1:
-            return os.path.join(json_dir, longest_matches[0])
+            return [os.path.join(json_dir, longest_matches[0])]
         raise ValueError(
             f"跑区名称匹配到多个轨迹文件: {ra_name} -> {longest_matches}"
         )
     for fallback in ("通用.json", "default.json"):
         if fallback in files:
-            return os.path.join(json_dir, fallback)
+            return [os.path.join(json_dir, fallback)]
     raise FileNotFoundError(
         f"未找到与跑区名称匹配的轨迹文件: {ra_name}，目录: {json_dir}"
     )
+
+
+def choose_json_file_by_ra_name(ra_name: str, json_dir: str) -> str:
+    """兼容旧调用：返回第一条匹配的轨迹文件（确定性）。
+
+    真正跑步生成轨迹时请用 ``choose_json_files_by_ra_name`` 随机选一条。
+    """
+    return choose_json_files_by_ra_name(ra_name, json_dir)[0]
 
 
 def load_track_points_from_json(json_path: str) -> List[GPSPoint]:
@@ -2891,6 +2971,7 @@ def generate_track_points(
     style: Optional[Dict[str, Any]] = None,
     cadence_range_spm: Tuple[float, float] = DEFAULT_CADENCE_RANGE_SPM,
     fence: Any = None,
+    variant_key: str = "",
 ) -> List[TrackPoint]:
     if point_interval_s != DEFAULT_POINT_INTERVAL_S:
         raise ValueError(
@@ -2908,7 +2989,13 @@ def generate_track_points(
     validate_range_tuple("cadence_range_spm", cadence_range_spm)
     fence_points = parse_fence(fence)          # 没有围栏就是空列表，按米数兜底
 
-    json_path = choose_json_file_by_ra_name(ra_name, json_dir)
+    try:
+        json_paths = choose_json_files_by_ra_name(ra_name, json_dir, strict=True)
+    except FileNotFoundError:
+        # 没有专属轨迹时才退回旧的“通用/default”兜底
+        json_paths = choose_json_files_by_ra_name(ra_name, json_dir)
+    random_source = random.Random(random_seed)
+    json_path = random_source.choice(json_paths)
 
     # ① 这个文件要是"真机录制的轨迹"（pointsList），直接回放，不重新造线
     recorded = load_recorded_run(json_path)
@@ -2925,6 +3012,25 @@ def generate_track_points(
         load_track_points_from_json(json_path),
         route_mode=route_mode,
     )
+    variant_hash = _variant_int(variant_key)
+    # 多人同时跑时的关键：起点/方向/车道由账号标识决定。
+    # 多轨迹时上面已经随机挑了一条；只有一条或不够分时，同一条轨迹也能按账号拆出不同走法。
+    if resolved_route_mode == "loop":
+        if variant_key:
+            if variant_hash & 1:
+                base_route = reverse_closed_route(base_route)
+            base_route = rotate_closed_route(
+                base_route,
+                (variant_hash >> 1) % max(1, len(base_route) - 1),
+            )
+        else:
+            base_route = rotate_closed_route(
+                base_route,
+                random_source.randrange(max(1, len(base_route) - 1)),
+            )
+    elif variant_key and (variant_hash & 1):
+        # 折返路线也可以按账号反向跑（从另一头出发）
+        base_route = list(reversed(base_route))
     # 手绘折线 → 平滑曲线：不然模拟轨迹会跟着折角走，像多边形。
     # 过两遍：一遍只是把折角磨圆，粗一点的轨迹（几十个点）看着还是一条带棱的线；
     # 过两遍之后才真的像"沿着弧线跑"。
@@ -2936,9 +3042,9 @@ def generate_track_points(
     # 把你画的跑道拟合成一条光滑闭合曲线（只留前 10 个谐波）：不管原轨迹多少点，
     # 出来的都是曲率连续的弯道，再往上叠 GPS 抖动，才是"沿着弧线跑"。
     base_route = fit_smooth_loop(base_route, harmonics=10, samples=720)
-    random_source = random.Random(random_seed)
 
     speed_range_ms = pace_range_to_speed_range(pace_range_min_per_km)
+    open_start_phase = 0.0
 
     if resolved_route_mode == "loop":
         base_route_cumulative = build_cumulative_distances(base_route)
@@ -2957,6 +3063,15 @@ def generate_track_points(
             variation_rng.uniform(-shift_lon_deg, shift_lon_deg),
             variation_rng.uniform(-shift_lat_deg, shift_lat_deg),
         )
+        if variant_key:
+            # 同一条跑道按账号分一条"车道"，最多横向错开约 4.5 米
+            lane_bits = variant_hash >> 3
+            lane_sign = 1.0 if (lane_bits & 1) else -1.0
+            lane_m = (0.6 + ((lane_bits >> 1) % 40) / 10.0) * lane_sign
+            shared_loop_shift = (
+                shared_loop_shift[0] + lane_m / (METERS_PER_DEG_LAT * cos_lat),
+                shared_loop_shift[1] + lane_m / METERS_PER_DEG_LAT,
+            )
         if fence_points:
             shared_loop_shift = fit_shift_inside(base_route, shared_loop_shift, fence_points)
         lap_length = base_route_cumulative[-1]
@@ -2995,6 +3110,17 @@ def generate_track_points(
         )
         route_cumulative = build_cumulative_distances(route_points)
         movement_cycle_length = route_cumulative[-1] * 2.0
+        if variant_key and len(route_cumulative) > 1:
+            # 按账号沿路线选一个轨迹点；再去程/回程随机一侧，起点不固定
+            idx = (variant_hash >> 2) % (len(route_cumulative) - 1)
+            pos = route_cumulative[idx]
+            open_start_phase = (
+                pos if ((variant_hash >> 1) & 1) == 0
+                else movement_cycle_length - pos
+            )
+        else:
+            # 没有账号标识时保持原来的随机相位
+            open_start_phase = random_source.uniform(0.0, movement_cycle_length)
 
         # 6s是因为有三秒倒计时加gps还要三秒 最近才想明白 之前没注意
     # 抽人 + 排时间表，最多试 PLAN_SPLIT_ATTEMPTS 次，挑一个"后半程确实更慢"的。
@@ -3049,7 +3175,7 @@ def generate_track_points(
     run_step = 0
     step_accumulator = 0.0
     cumulative_distance = 0.0
-    movement_progress_distance = 0.0
+    movement_progress_distance = open_start_phase
     track_points: List[TrackPoint] = []
 
     for segment_index, segment_distance_target_m in enumerate(segment_distances):
@@ -3582,6 +3708,7 @@ def generate_run_data(
     route_mode: RouteMode = DEFAULT_ROUTE_MODE,
     style: Optional[Dict[str, Any]] = None,
     fence: Any = None,
+    variant_key: str = "",
 ) -> List[RunSplitPayload]:
     if not json_dir:
         if not isinstance(school_id, str) or not school_id.strip():
@@ -3623,6 +3750,7 @@ def generate_run_data(
         style=style,
         cadence_range_spm=cadence_range_spm,
         fence=fence,
+        variant_key=variant_key,
     )
 
     chunks = split_track_points(track_points, chunk_size=chunk_size)

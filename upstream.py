@@ -700,6 +700,8 @@ async def yun_run(
         route_mode="auto",
         start_epoch_s=start_epoch,
         style=style,
+        # 多人同跑时按账号拆分起点/方向/车道，避免所有账号同一条线上报
+        variant_key=f"{school_code}:{user}",
         # 跑区围栏：有就把走线收在圈内，没有则按"离原轨迹 12 米"兜底
         fence=ra_run_area or "",
     )

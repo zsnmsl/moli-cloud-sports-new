@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import services
 from services import AppError
-from track_gen import choose_json_file_by_ra_name
+import track_gen
 
 ROOT = Path(__file__).resolve().parent
 
@@ -57,6 +57,7 @@ class ValidateRequest(BaseModel):
 
 class UploadRequest(ValidateRequest):
     name: str = Field(min_length=1, max_length=80)
+    overwrite: bool = False
 
 
 def current_session() -> dict[str, Any]:
@@ -195,10 +196,14 @@ async def validate(request: ValidateRequest) -> dict[str, Any]:
 async def upload(request: UploadRequest) -> dict[str, Any]:
     session = current_session()
     checked = validate_track(session, request.run_area_index, request.points, request.route_type)
+    area = session["run_areas"][request.run_area_index]
+    ra_name = str(area.get("raName") or request.name).strip()
     data = await services.api_track_upload(services.TrackUploadRequest(
         school_code=session["school_code"],
-        ra_name=request.name,
+        ra_name=ra_name,
         track=[[point["lng"], point["lat"]] for point in checked["points"]],
+        track_label=request.name,
+        overwrite=request.overwrite,
     ))
     return {"name": request.name, "distance_m": checked["distance_m"], "message": data}
 
@@ -236,8 +241,11 @@ async def track_status(school_code: str, ra_names: list[str]) -> dict[str, Any]:
             missing.append(name)
             continue
         try:
-            choose_json_file_by_ra_name(name, str(tracks_dir))
+            files = track_gen.choose_json_files_by_ra_name(name, str(tracks_dir))
         except (FileNotFoundError, ValueError):
+            missing.append(name)
+            continue
+        if not files:
             missing.append(name)
     return {"checked": checked, "missing": missing}
 
@@ -250,17 +258,25 @@ async def track_query(school_code: str, ra_name: str) -> dict[str, Any]:
     if not tracks_dir.is_dir():
         return {"found": False, "message": f"学校 {school_code} 暂无任何轨迹，请去录入"}
     try:
-        path = choose_json_file_by_ra_name(ra_name, str(tracks_dir))
+        try:
+            paths = track_gen.choose_json_files_by_ra_name(ra_name, str(tracks_dir), strict=True)
+        except FileNotFoundError:
+            # 兼容旧数据：只有“通用/default”轨迹时仍让界面能载入
+            paths = track_gen.choose_json_files_by_ra_name(ra_name, str(tracks_dir))
+        path = paths[0]
         try:
             points = json.loads(Path(path).read_text(encoding="utf-8"))
         except Exception:
             points = []
+        files = [Path(p).stem for p in paths]
         return {
             "found": True,
             "path": str(path),
             "file": Path(path).stem,
+            "files": files,
+            "count": len(files),
             "points": points,
-            "message": "该跑区已有轨迹",
+            "message": f"该跑区已有 {len(files)} 条轨迹，跑步时随机选一条",
         }
     except FileNotFoundError:
         return {"found": False, "message": "该跑区暂无轨迹，请去录入"}
