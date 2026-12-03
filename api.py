@@ -111,17 +111,7 @@ def validate_track(session: dict[str, Any], index: int, points: list[TrackPoint]
             raise AppError("折返路线至少需要 2 个轨迹点")
     area = selected_area(session, index)
     meters = track_distance(clean)
-    # 平台给出的单次里程上下限通常是 km；单位异常时不误拦，但字段存在就校验。
-    try:
-        low = float(area.get("raSingleMileageMin") or 0)
-        high = float(area.get("raSingleMileageMax") or 0)
-    except (TypeError, ValueError):
-        low = high = 0.0
-    if 0 < high <= 100 and 0 <= low <= 100:
-        low *= 1000
-        high *= 1000
-    if (low > 0 and meters < low - 0.01) or (high > 0 and meters > high + 0.01):
-        raise AppError(f"轨迹里程不符合跑区要求：{meters:.1f} 米，应在 {low:g}~{high:g} 米之间")
+    # 画轨迹只校验形状/闭合；跑区里程是单次跑步目标，不限制画出来的路线长度。
     return {"points": [point.model_dump() for point in clean], "distance_m": round(meters, 2), "area": area}
 
 

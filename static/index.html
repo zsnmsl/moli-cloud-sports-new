@@ -2863,7 +2863,8 @@ $('btn-dr-check').addEventListener('click',async()=>{
   if(drPoints.length<2){note.className='task-note err';note.textContent='至少需要 2 个点';return;}
   try{
     const d=await call('validate',drBody());
-    note.textContent=`校验通过：${d.distance_m} 米（${d.points.length} 个点）· 跑区要求 ${d.area?.raSingleMileageMin??'?'}~${d.area?.raSingleMileageMax??'?'} km`;
+    const closed=$('dr-type').value==='loop';
+    note.textContent=`校验通过：${d.distance_m} 米（${d.points.length} 个点）${closed?' · 首尾已闭合':' · 折返路线有效'}（不校验跑区里程）`;
     drChecked=true;$('btn-dr-save').disabled=false;
   }catch(e){note.className='task-note err';note.textContent=e.message;drChecked=false;$('btn-dr-save').disabled=true;}
 });
