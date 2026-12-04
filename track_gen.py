@@ -265,7 +265,7 @@ def _variant_int(key: str) -> int:
     """把账号标识（学校:学号）稳定地映射成一个整数。
 
     不用 Python 内置 hash()：它带随机盐，同一个人重启进程会变。
-    用 blake2s 保证同账号每次拿到同一套起点/方向/车道，不同账号尽量分开。
+    用 blake2s 保证同账号每次拿到稳定的方向/车道；起点改由每次运行单独随机。
     """
     if not key:
         return 0
@@ -2683,21 +2683,15 @@ def generate_track_points(
         route_mode=route_mode,
     )
     variant_hash = _variant_int(variant_key)
-    # 多人同时跑时的关键：起点/方向/车道由账号标识决定。
-    # 多轨迹时上面已经随机挑了一条；只有一条或不够分时，同一条轨迹也能按账号拆出不同走法。
+    # 起点每跑一次都重新抽：同一个账号多次提交也不会总从同一个点出发。
+    # 账号标识只负责方向和车道（避免同批账号完全重合），不再固定起点。
     if resolved_route_mode == "loop":
-        if variant_key:
-            if variant_hash & 1:
-                base_route = reverse_closed_route(base_route)
-            base_route = rotate_closed_route(
-                base_route,
-                (variant_hash >> 1) % max(1, len(base_route) - 1),
-            )
-        else:
-            base_route = rotate_closed_route(
-                base_route,
-                random_source.randrange(max(1, len(base_route) - 1)),
-            )
+        if variant_key and (variant_hash & 1):
+            base_route = reverse_closed_route(base_route)
+        base_route = rotate_closed_route(
+            base_route,
+            random_source.randrange(max(1, len(base_route) - 1)),
+        )
     elif variant_key and (variant_hash & 1):
         # 折返路线也可以按账号反向跑（从另一头出发）
         base_route = list(reversed(base_route))
@@ -2780,17 +2774,18 @@ def generate_track_points(
         )
         route_cumulative = build_cumulative_distances(route_points)
         movement_cycle_length = route_cumulative[-1] * 2.0
-        if variant_key and len(route_cumulative) > 1:
-            # 按账号沿路线选一个轨迹点；再去程/回程随机一侧，起点不固定
-            idx = (variant_hash >> 2) % (len(route_cumulative) - 1)
+        if len(route_cumulative) > 1:
+            # 每一次都从当前选中的轨迹里随机抽一个起点；
+            # 账号标识只决定去程/回程方向，不再固定抽同一个点。
+            idx = random_source.randrange(len(route_cumulative) - 1)
             pos = route_cumulative[idx]
-            open_start_phase = (
-                pos if ((variant_hash >> 1) & 1) == 0
-                else movement_cycle_length - pos
-            )
-        else:
-            # 没有账号标识时保持原来的随机相位
-            open_start_phase = random_source.uniform(0.0, movement_cycle_length)
+            if variant_key:
+                open_start_phase = (
+                    pos if ((variant_hash >> 1) & 1) == 0
+                    else movement_cycle_length - pos
+                )
+            else:
+                open_start_phase = random_source.choice((pos, movement_cycle_length - pos))
 
         # 6s是因为有三秒倒计时加gps还要三秒 最近才想明白 之前没注意
     # 抽人 + 排时间表，最多试 PLAN_SPLIT_ATTEMPTS 次，挑一个"后半程确实更慢"的。
