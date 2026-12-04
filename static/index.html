@@ -2904,7 +2904,6 @@ if($('multi-enabled'))$('multi-enabled').addEventListener('change',()=>{
   const st=$('account-state');
   if(st)st.textContent=$('multi-enabled').checked?'多账号批量已启用。':'多账号批量已关闭，只跑当前登录账号。';
 });
-applyMultiEnabled();
 
 async function loadAccounts(){
   const box=$('account-current');if(!box)return;
@@ -3311,6 +3310,9 @@ $('btn-logout').addEventListener('click',async()=>{
 
 /* ── 跑步参数：配速 / 步频 / 步幅 + 拟真风格 ── */
 let runOpts=null;
+// 必须等 runOpts 初始化后再同步开关，否则 syncGapRange() 会在 TDZ 中访问 runOpts，
+// 直接抛 Uncaught ReferenceError，导致 QWebEngine 页面进不去。
+applyMultiEnabled();
 const RUN_OPT_DEFAULT={
   pace_range_min_per_km:[6.8,8.2],
   cadence_range_spm:[132,150],
