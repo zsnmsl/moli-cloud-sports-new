@@ -374,14 +374,6 @@ def choose_json_files_by_ra_name(ra_name: str, json_dir: str, strict: bool = Fal
     )
 
 
-def choose_json_file_by_ra_name(ra_name: str, json_dir: str) -> str:
-    """兼容旧调用：返回第一条匹配的轨迹文件（确定性）。
-
-    真正跑步生成轨迹时请用 ``choose_json_files_by_ra_name`` 随机选一条。
-    """
-    return choose_json_files_by_ra_name(ra_name, json_dir)[0]
-
-
 def load_track_points_from_json(json_path: str) -> List[GPSPoint]:
     if not os.path.exists(json_path):
         raise FileNotFoundError(f"轨迹文件不存在: {json_path}")
@@ -560,84 +552,6 @@ def interpolate_point_along_polyline(
     lon = p1[0] + (p2[0] - p1[0]) * ratio
     lat = p1[1] + (p2[1] - p1[1]) * ratio
     return (lon, lat)
-
-
-def advance_on_closed_loop_by_gps_distance(
-    points: Sequence[GPSPoint],
-    cumulative_distances: Sequence[float],
-    current_loop_distance_m: float,
-    target_gps_distance_m: float,
-) -> Tuple[float, GPSPoint, float]:
-    if (
-        not math.isfinite(target_gps_distance_m)
-        or target_gps_distance_m <= 0
-    ):
-        raise ValueError("target_gps_distance_m 必须为有限正数")
-    if not math.isfinite(current_loop_distance_m):
-        raise ValueError("current_loop_distance_m 必须为有限数值")
-
-    loop_length_m = cumulative_distances[-1]
-    if loop_length_m <= 0:
-        raise ValueError("闭环轨迹总长度必须大于 0")
-
-    current_loop_distance_m %= loop_length_m
-    start_point = interpolate_point_along_polyline(
-        points,
-        cumulative_distances,
-        current_loop_distance_m,
-    )
-
-    probe_step_m = max(target_gps_distance_m / 4.0, 0.05)
-    low_advance_m = 0.0
-    high_advance_m = probe_step_m
-    max_advance_m = loop_length_m / 2.0
-
-    while high_advance_m <= max_advance_m:
-        candidate_loop_distance_m = (
-            current_loop_distance_m + high_advance_m
-        ) % loop_length_m
-        candidate = interpolate_point_along_polyline(
-            points,
-            cumulative_distances,
-            candidate_loop_distance_m,
-        )
-        candidate_distance_m = geodesic_distance_m(start_point, candidate)
-        if candidate_distance_m >= target_gps_distance_m:
-            break
-        low_advance_m = high_advance_m
-        high_advance_m += probe_step_m
-    else:
-        raise ValueError(
-            f"轨迹尺寸过小，无法生成相距 {target_gps_distance_m:.3f} 米的"
-            "连续采样点"
-        )
-
-    for _ in range(40):
-        middle_advance_m = (low_advance_m + high_advance_m) / 2.0
-        middle_loop_distance_m = (
-            current_loop_distance_m + middle_advance_m
-        ) % loop_length_m
-        middle_point = interpolate_point_along_polyline(
-            points,
-            cumulative_distances,
-            middle_loop_distance_m,
-        )
-        middle_distance_m = geodesic_distance_m(start_point, middle_point)
-        if middle_distance_m < target_gps_distance_m:
-            low_advance_m = middle_advance_m
-        else:
-            high_advance_m = middle_advance_m
-
-    next_loop_distance_m = (
-        current_loop_distance_m + high_advance_m
-    ) % loop_length_m
-    next_point = interpolate_point_along_polyline(
-        points,
-        cumulative_distances,
-        next_loop_distance_m,
-    )
-    actual_gps_distance_m = geodesic_distance_m(start_point, next_point)
-    return next_loop_distance_m, next_point, actual_gps_distance_m
 
 
 def advance_on_continuous_route_by_gps_distance(
@@ -1292,49 +1206,6 @@ def analyze_route_defects(points: Sequence[GPSPoint], min_gap_m: float = 3.0,
     return found[:max_report]
 
 
-def build_width_field(base_points: Sequence[GPSPoint]) -> Dict[str, Any]:
-    """量每条位置"两侧还有多少余地"：窄口（自交/来回贴太近）处摆动必须收窄。
-
-    不加这个的话，起终点那种"首尾只隔一两米"的窄口里，几条轨迹的横向摆动会互相穿插，
-    看起来就像所有圈都挤到一点去了。
-    """
-    if len(base_points) < 6:
-        return {"cum": [0.0], "limit": [999.0]}
-    closed = base_points[0] == base_points[-1]
-    pts = list(base_points[:-1]) if closed else list(base_points)
-    lat0 = sum(lat for _, lat in pts) / len(pts)
-    cos_lat = max(0.2, math.cos(math.radians(lat0)))
-    xy = [(lon * METERS_PER_DEG_LAT * cos_lat, lat * METERS_PER_DEG_LAT) for lon, lat in pts]
-    n = len(xy)
-    cum_m = [0.0]
-    for i in range(1, n):
-        cum_m.append(cum_m[-1] + math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]))
-
-    def pt_seg(px: float, py: float, a, b) -> float:
-        ax, ay = a
-        bx, by = b
-        dx, dy = bx - ax, by - ay
-        if dx == 0 and dy == 0:
-            return math.hypot(px - ax, py - ay)
-        s = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
-        return math.hypot(px - (ax + s * dx), py - (ay + s * dy))
-
-    limit: List[float] = []
-    for i in range(n):
-        px, py = xy[i]
-        best = 1e9
-        for j in range(n):
-            # 跳过自己前后两段（那是"同一截路"，不算窄口）
-            if min((i - j) % n, (j - i) % n) <= 2:
-                continue
-            d = pt_seg(px, py, xy[j], xy[(j + 1) % n])
-            if d < best:
-                best = d
-        # 留一半余地给另一条支路；下限 2.5 米，避免把窄口处的走线压得更挤
-        limit.append(max(2.5, 0.45 * best) if best < 1e8 else 999.0)
-    return {"cum": cum_m, "limit": limit}
-
-
 def sample_width_limit(width: Optional[Dict[str, Any]], s_m: float) -> float:
     """按里程插值出"这里允许的最大横向偏移"。"""
     if not width or not width.get("limit"):
@@ -1356,54 +1227,6 @@ def sample_width_limit(width: Optional[Dict[str, Any]], s_m: float) -> float:
     a = width["limit"][lo % len(width["limit"])]
     b = width["limit"][hi % len(width["limit"])]
     return a + (b - a) * ratio
-
-
-def build_corner_field(base_points: Sequence[GPSPoint],
-                       max_m: float = 1.4, gain_m_per_rad: float = 0.9) -> Dict[str, Any]:
-    """弯道抄近道：真人贴内线，这里按曲率算一个"向内"的静态偏移场。
-
-    这个场只跟位置有关（不跟第几圈有关），所以天然连续、不影响圈间接点。
-    """
-    if len(base_points) < 4:
-        return {"cum": [0.0], "d_lon": [0.0], "d_lat": [0.0]}
-    closed = base_points[0] == base_points[-1]
-    pts = list(base_points[:-1]) if closed else list(base_points)
-    if len(pts) < 4:
-        return {"cum": [0.0], "d_lon": [0.0], "d_lat": [0.0]}
-
-    lat0 = sum(lat for _, lat in pts) / len(pts)
-    cos_lat = max(0.2, math.cos(math.radians(lat0)))
-    xy = [(lon * METERS_PER_DEG_LAT * cos_lat, lat * METERS_PER_DEG_LAT) for lon, lat in pts]
-    n = len(xy)
-    cum_m = [0.0]
-    for i in range(1, n):
-        cum_m.append(cum_m[-1] + math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]))
-    if closed:
-        cum_m.append(cum_m[-1] + math.hypot(xy[0][0] - xy[-1][0], xy[0][1] - xy[-1][1]))
-
-    def idx(i: int) -> int:
-        return i % n if closed else max(0, min(n - 1, i))
-
-    d_lon: List[float] = []
-    d_lat: List[float] = []
-    for i in range(n):
-        prev_p, cur_p, next_p = xy[idx(i - 1)], xy[idx(i)], xy[idx(i + 1)]
-        v1 = (cur_p[0] - prev_p[0], cur_p[1] - prev_p[1])
-        v2 = (next_p[0] - cur_p[0], next_p[1] - cur_p[1])
-        n1, n2 = math.hypot(*v1), math.hypot(*v2)
-        if n1 < 1e-6 or n2 < 1e-6:
-            d_lon.append(0.0); d_lat.append(0.0); continue
-        cross = (v1[0] * v2[1] - v1[1] * v2[0]) / (n1 * n2)
-        dot = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)))
-        turn = math.acos(dot)                     # 转角（弧度）
-        if cross >= 0:                            # 左转：内法线在左手边
-            nx, ny = -v1[1] / n1, v1[0] / n1
-        else:
-            nx, ny = v1[1] / n1, -v1[0] / n1
-        mag = min(max_m, gain_m_per_rad * turn)
-        d_lon.append(nx * mag / (METERS_PER_DEG_LAT * cos_lat))
-        d_lat.append(ny * mag / METERS_PER_DEG_LAT)
-    return {"cum": cum_m, "d_lon": d_lon, "d_lat": d_lat}
 
 
 def sample_corner_offset(corner: Optional[Dict[str, Any]], s_m: float) -> GPSPoint:
@@ -1496,93 +1319,6 @@ def fit_smooth_loop(points: Sequence[GPSPoint], harmonics: int = 10,
         out.append((lon, lat))
     if closed:
         out.append(out[0])
-    return out
-
-
-def round_corners(points: Sequence[GPSPoint], window_m: float = 8.0) -> List[GPSPoint]:
-    """沿弧长做移动平均，把折角磨圆。
-
-    真机 GPS 是 1 Hz 打点 + 内部平滑，180° 折返处会画成一个圆弧，不会像折线那样
-    在角上留一个尖。我们原来只做 Catmull-Rom，角上曲率还是太大，画出来像多边形顶点；
-    这里再低通一遍（窗口按米算，和打点密度无关），轨迹才像"人沿着弯跑过去"。
-    """
-    n = len(points)
-    if n < 8 or window_m <= 0:
-        return list(points)
-    gaps = [max(1e-6, geodesic_distance_m(points[i], points[i + 1])) for i in range(n - 1)]
-    total = sum(gaps)
-    if total <= 0:
-        return list(points)
-    step = total / (n - 1)
-    k = max(1, int(round(window_m / max(1e-6, step))))
-    out: List[GPSPoint] = []
-    for i in range(n):
-        lo, hi = max(0, i - k), min(n - 1, i + k)
-        lon = sum(points[j][0] for j in range(lo, hi + 1)) / (hi - lo + 1)
-        lat = sum(points[j][1] for j in range(lo, hi + 1)) / (hi - lo + 1)
-        out.append((lon, lat))
-    if points[0] == points[-1]:
-        out[-1] = out[0]            # 闭合轨迹：磨完还得首尾重合
-    return out
-
-
-def smooth_route(base_points: Sequence[GPSPoint],
-                 spacing_m: float = SMOOTH_SPACING_M) -> List[GPSPoint]:
-    """把"手绘折线"变成平滑曲线（向心 Catmull-Rom + 按弧长加密）。
-
-    手绘轨迹是几十个点直连的折线，模拟轨迹老实跟着折角走就像多边形。
-    真机 GPS 是连续曲线，所以先把基准轨迹圆滑一遍，再在上面加走线扰动。
-    向心参数（alpha=0.5）可以避免普通 Catmull-Rom 在尖角处过冲、把圈绕大。
-    """
-    if len(base_points) < 4:
-        return list(base_points)
-    closed = base_points[0] == base_points[-1]
-    pts = list(base_points[:-1]) if closed else list(base_points)
-    if len(pts) < 4:
-        return list(base_points)
-
-    lat0 = sum(lat for _, lat in pts) / len(pts)
-    cos_lat = max(0.2, math.cos(math.radians(lat0)))
-    xy = [(lon * METERS_PER_DEG_LAT * cos_lat, lat * METERS_PER_DEG_LAT) for lon, lat in pts]
-
-    def at(i: int):
-        if closed:
-            return xy[i % len(xy)]
-        return xy[max(0, min(len(xy) - 1, i))]
-
-    def tj(ti: float, a, b) -> float:
-        return ti + max(1e-6, math.hypot(b[0] - a[0], b[1] - a[1])) ** 0.5
-
-    def lerp(a, b, t: float):
-        return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
-
-    curve: List[Tuple[float, float]] = []
-    seg_count = len(xy) if closed else len(xy) - 1
-    for i in range(seg_count):
-        p0, p1, p2, p3 = at(i - 1), at(i), at(i + 1), at(i + 2)
-        t0 = 0.0
-        t1 = tj(t0, p0, p1)
-        t2 = tj(t1, p1, p2)
-        t3 = tj(t2, p2, p3)
-        seg_len = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
-        steps = max(2, int(math.ceil(seg_len / max(0.5, spacing_m))))
-        for s in range(steps):
-            u = s / steps
-            tt = t1 + (t2 - t1) * u
-            a1 = lerp(p0, p1, (tt - t0) / (t1 - t0))
-            a2 = lerp(p1, p2, (tt - t1) / (t2 - t1))
-            a3 = lerp(p2, p3, (tt - t2) / (t3 - t2))
-            b1 = lerp(a1, a2, (tt - t0) / (t2 - t0))
-            b2 = lerp(a2, a3, (tt - t1) / (t3 - t1))
-            curve.append(lerp(b1, b2, (tt - t1) / (t2 - t1)))
-    if not closed:
-        curve.append(xy[-1])
-    else:
-        curve.append(curve[0])
-
-    out = [(x / (METERS_PER_DEG_LAT * cos_lat), y / METERS_PER_DEG_LAT) for x, y in curve]
-    if closed:
-        out[-1] = out[0]
     return out
 
 
@@ -1784,12 +1520,6 @@ def apply_lap_variation(
                              base_pt[1] + (pt[1] - base_pt[1]) * low_k))
             varied = safe
     return varied
-
-
-def lap_end_offset(lap_points: Sequence[GPSPoint], base_points: Sequence[GPSPoint]) -> GPSPoint:
-    """这一圈结束时相对原轨迹偏移了多少（下一圈从这里接着跑）。"""
-    last, base_last = lap_points[-1], base_points[-1]
-    return (last[0] - base_last[0], last[1] - base_last[1])
 
 
 def append_closed_lap_to_continuous_route(
@@ -2770,66 +2500,6 @@ def quantize_run_steps(points: List[TrackPoint],
     for i, delta in enumerate(out):
         steps += max(0, delta)
         points[i + 1]["run_step"] = steps
-    return points
-
-
-def quantize_run_steps_placeholder() -> None:  # pragma: no cover - 仅占位，避免误删
-    return None
-
-
-def normalize_run_times(points: List[TrackPoint], target_pace: float,
-                        pace_low: float, pace_high: float,
-                        cadence_range: Optional[Tuple[float, float]] = None,
-                        min_gap_s: int = 2) -> List[TrackPoint]:
-    """跑完对一次账：把整次平均配速拉回"这次抽到的基准配速"。
-
-    只动时间、不动里程和坐标：快慢起伏保留，平均值仍落在你设定的区间里。
-
-    关键一条：**间隔不会压到 2 秒以下**（``min_gap_s``）。真机是 2 秒一档打点，
-    1 秒一档在"时间取整成整数秒"之后会把每点速度算成锯齿——同样一段路，
-    1 秒和 2 秒差一倍，看着就不是人跑的。所以缩时间只从 3 秒以上的间隔里扣。
-    """
-    if not points or pace_high <= pace_low:
-        return points
-    total_m = float(points[-1]["run_mileage_m"] - points[0]["run_mileage_m"])
-    total_s = float(points[-1]["run_time"] - points[0]["run_time"])
-    if total_m <= 0 or total_s <= 0:
-        return points
-    pace = (total_s / 60.0) / (total_m / 1000.0)
-    target = min(max(float(target_pace), pace_low), pace_high)
-    # 注意：配速已经够近也**不能提前返回**——下面还有步频对账要做
-    factor = 1.0 if abs(target - pace) / pace < 0.005 else target / pace
-
-    base_time = int(points[0]["run_time"])
-    gaps = [max(min_gap_s, int(round((int(b["run_time"]) - int(a["run_time"])) * factor)))
-            for a, b in zip(points, points[1:])]
-    target_span = int(round(total_s * factor))
-    excess = sum(gaps) - target_span
-    guard = 0
-    while excess > 0 and guard < len(gaps) * 4:
-        guard += 1
-        changed = False
-        for idx in sorted(range(len(gaps)), key=lambda i: gaps[i], reverse=True):
-            if excess <= 0:
-                break
-            if gaps[idx] > min_gap_s:
-                gaps[idx] -= 1
-                excess -= 1
-                changed = True
-        if not changed:
-            break
-
-    when = base_time
-    prev_step = 0.0
-    for point, gap in zip(points[1:], gaps):
-        when += gap
-        point["run_time"] = int(when)
-        # 步数跟着时间一起缩，否则步频会被拉出设定区间
-        steps = int(round(float(point["run_step"]) * factor))
-        point["run_step"] = max(int(prev_step), steps)
-        prev_step = float(point["run_step"])
-    return points
-
     return points
 
 
