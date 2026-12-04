@@ -283,10 +283,6 @@ def normalize_device_id(value: str | None) -> str:
     return text.lower()
 
 
-def gen_user_id() -> str:
-    return "".join(random.choices(string.ascii_letters + string.digits, k=6))
-
-
 def is_valid_token(value: str) -> bool:
     pattern = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
     return bool(re.match(pattern, str(value), re.IGNORECASE))
@@ -426,6 +422,7 @@ class MultiRunRequest(BaseModel):
     ids: list[str]
     target_distance: int
     ra_name: str = ""
+    area_mode: str = "single"          # single=当前跑区；random=每个账号从自己的跑区里随机
     fast: bool = False
     pace_range_min_per_km: Optional[Tuple[float, float]] = None
     cadence_range_spm: Optional[Tuple[float, float]] = None
@@ -486,7 +483,15 @@ async def api_login(req: LoginRequest):
     school_url = school_info["schoolUrl"]
 
     provided_uuid = (req.uuid or "").strip()
-    device_uuid = normalize_device_id(req.uuid) or gen_device_id()
+    normalized_uuid = normalize_device_id(req.uuid) if provided_uuid else ""
+    if req.password:
+        # 密码登录/切换：按账号分配独立设备 ID，避免多账号共用同一个 uuid。
+        device_uuid = accounts.device_for_login(
+            req.user, req.school_code, normalized_uuid or "", have_password=True
+        )
+    else:
+        # token 接管没有密码，保持原有设备身份，避免重新分配后旧 token 失效。
+        device_uuid = normalized_uuid or gen_device_id()
     device_name = (req.device_name or "").strip() or have_device_name()
     if provided_uuid:
         logger.info("[/login] 使用指定设备 ID %s…（共 %d 位）", device_uuid[:12], len(device_uuid))
@@ -723,6 +728,21 @@ async def api_yun_run(req: YunRunRequest):
         return {"task_id": task_id, "status": "pending"}
 
 
+def _pick_multi_area(areas: list, wanted_area: str, area_mode: str):
+    """从某个账号自己的跑区里选本次跑区；random 绝不跨账号/跨学校。"""
+    valid = [a for a in (areas or []) if isinstance(a, dict) and str(a.get("raName") or "").strip()]
+    if not valid:
+        return None
+    mode = str(area_mode or "single").strip().lower()
+    if mode == "random":
+        return random.choice(valid)
+    if wanted_area:
+        for area in valid:
+            if str(area.get("raName") or "").strip() == wanted_area:
+                return area
+    return valid[0]
+
+
 async def api_multi_run(req: MultiRunRequest):
     """主页「开始跑步」：一次拉起多个已勾选账号，账号之间按随机错峰区间错开。
 
@@ -744,15 +764,19 @@ async def api_multi_run(req: MultiRunRequest):
         raise AppError("一次最多同时跑 20 个账号")
 
     if req.gap_seconds is not None:
-        gap = max(10.0, min(30.0, float(req.gap_seconds)))
+        gap = max(0.0, min(3600.0, float(req.gap_seconds)))
         gap_min = gap_max = float(round(gap))
     else:
         gap_min, gap_max = sorted((
-            max(10.0, min(30.0, float(req.gap_min_seconds or 10))),
-            max(10.0, min(30.0, float(req.gap_max_seconds or 30))),
+            max(0.0, min(3600.0, float(req.gap_min_seconds if req.gap_min_seconds is not None else 10))),
+            max(0.0, min(3600.0, float(req.gap_max_seconds if req.gap_max_seconds is not None else 30))),
         ))
         gap = float(random.randint(int(round(gap_min)), int(round(gap_max))))
-    logger.info("[multi_run] 本次错峰=%.0fs（区间 %.0f~%.0fs）", gap, gap_min, gap_max)
+    area_mode = str(req.area_mode or "single").strip().lower()
+    if area_mode not in ("single", "random"):
+        raise AppError("area_mode 只能是 single 或 random")
+    logger.info("[multi_run] 本次错峰=%.0fs（区间 %.0f~%.0fs）跑区策略=%s",
+                gap, gap_min, gap_max, "随机" if area_mode == "random" else "单跑区")
     wanted_area = (req.ra_name or "").strip()
     items: list[dict] = []
 
@@ -766,15 +790,7 @@ async def api_multi_run(req: MultiRunRequest):
             item["user"] = str(session.get("user") or "")
             item["school_code"] = str(session.get("school_code") or "")
             areas = session.get("run_areas") or []
-            area = None
-            if wanted_area and areas:
-                area = next(
-                    (a for a in areas
-                     if str(a.get("raName") or "").strip() == wanted_area),
-                    None,
-                )
-            if area is None and areas:
-                area = areas[0]
+            area = _pick_multi_area(areas, wanted_area, area_mode)
             if not area:
                 raise AppError("该账号没有可用跑区，请先切换账号刷新跑区")
             ra_name = str(area.get("raName") or wanted_area)
@@ -1082,7 +1098,7 @@ DEFAULT_RUN_OPTIONS: dict = {
     "pace_range_min_per_km": [6.8, 8.2],     # 配速区间 min/km
     "cadence_range_spm": [132.0, 150.0],     # 步频区间 spm
     "stride_range_m": [0.92, 1.02],          # 步幅区间 米（与 track_gen 默认一致）
-    "multi_gap_min_seconds": 10,             # 多账号同步跑错峰区间（10~30 秒）
+    "multi_gap_min_seconds": 10,             # 多账号同步跑错峰区间（0~3600 秒，可改）
     "multi_gap_max_seconds": 30,
     "style": dict(FACTORY_STYLE),
 }
@@ -1149,8 +1165,8 @@ def _normalize_run_options(raw) -> dict:
         multi_gap_max = int(float(str(raw.get("multi_gap_max_seconds", 30)).strip()))
     except (TypeError, ValueError):
         multi_gap_max = 30
-    multi_gap_min = max(10, min(30, multi_gap_min))
-    multi_gap_max = max(10, min(30, multi_gap_max))
+    multi_gap_min = max(0, min(3600, multi_gap_min))
+    multi_gap_max = max(0, min(3600, multi_gap_max))
     if multi_gap_min > multi_gap_max:
         multi_gap_min, multi_gap_max = multi_gap_max, multi_gap_min
     return {

@@ -30,6 +30,11 @@ def _secret(text: Any) -> str:
     return protect(value) if value else ""
 
 
+def _new_device_id() -> str:
+    """生成与登录校验一致的 64 位十六进制设备 ID。"""
+    return hashlib.sha256(os.urandom(32)).hexdigest()
+
+
 def _plain(text: Any) -> str:
     value = str(text or "")
     return unprotect(value) if value else ""
@@ -91,6 +96,34 @@ class Store:
     def list(self) -> list[dict[str, Any]]:
         with self._lock:
             return [self._public(row) for row in self._read()]
+
+    def device_for_login(self, user: str, school_code: str, requested_uuid: str = "", have_password: bool = True) -> str:
+        """给出本次登录应使用的设备 ID，保证一个账号一个。
+
+        - 已有账号的 UUID 独占：一直沿用；
+        - 已有账号还和别人共用：有密码登录时换新 UUID；
+        - 新账号：优先用传入的 UUID，被占用则自动生成；
+        - token 接管（没有密码）不改 UUID，避免旧会话失效。
+        """
+        target_id = account_id({"user": user, "school_code": school_code})
+        with self._lock:
+            rows = self._read()
+            target = None
+            for row in rows:
+                if str(row.get("id") or "") == target_id:
+                    target = row
+                    break
+            used = {str(row.get("uuid") or "").strip().lower() for row in rows if row is not target}
+            current = str((target or {}).get("uuid") or "").strip()
+            if current:
+                shared = sum(1 for row in rows
+                             if str(row.get("uuid") or "").strip().lower() == current.lower())
+                if not have_password or shared <= 1:
+                    return current
+            requested = str(requested_uuid or "").strip().lower()
+            if requested and requested not in used:
+                return requested
+            return _new_device_id()
 
     def upsert(self, session: dict[str, Any], password: str | None = None) -> dict[str, Any]:
         if not isinstance(session, dict):
@@ -239,6 +272,10 @@ _default = Store()
 
 def list_accounts() -> list[dict[str, Any]]:
     return _default.list()
+
+
+def device_for_login(user: str, school_code: str, requested_uuid: str = "", have_password: bool = True) -> str:
+    return _default.device_for_login(user, school_code, requested_uuid, have_password)
 
 
 def remember_session(session: dict[str, Any], password: str | None = None) -> dict[str, Any]:

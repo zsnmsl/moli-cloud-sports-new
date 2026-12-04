@@ -369,8 +369,8 @@ body.app-mode{padding:0;display:block;background:#0f1512;overflow:hidden}
 .log-head{display:flex;justify-content:space-between;gap:8px;font:10.5px var(--font-ui);color:var(--muted);margin-top:8px}
 .plan-row{display:grid;gap:5px;margin-bottom:13px}
 .plan-row label{font-size:12px;font-weight:700;letter-spacing:.01em;text-transform:none;color:var(--ink)}
-.plan-row input{width:100%;border:1.5px solid var(--line);background:#ffffff;border-radius:12px;padding:11px 13px;font:600 12.5px var(--font-ui);outline:0;color:var(--ink)}
-.plan-row input:focus{border-color:var(--jade2);box-shadow:0 0 0 3px rgba(0,0,0,.08);background:#fff}
+.plan-row input,.plan-row select{width:100%;border:1.5px solid var(--line);background:#ffffff;border-radius:12px;padding:11px 13px;font:600 12.5px var(--font-ui);outline:0;color:var(--ink)}
+.plan-row input:focus,.plan-row select:focus{border-color:var(--jade2);box-shadow:0 0 0 3px rgba(0,0,0,.08);background:#fff}
 .plan-row small{font-size:10.5px;color:var(--muted);line-height:1.6}
 .plan-badge{display:inline-flex;align-items:center;gap:4px;font:700 10px var(--font-ui);padding:3px 8px;border-radius:999px;background:var(--bg2);color:var(--muted);margin-left:6px}
 .plan-badge.on{background:#e3f3e9;color:var(--ok)}
@@ -834,7 +834,24 @@ body.dark .osm-tip{background:rgba(22,22,22,.94);color:#ddd}
 .agree-box .m-btn{width:100%;margin-top:14px}
 .agree-note{font-size:10.5px;color:var(--muted);text-align:center;margin:10px 0 0;line-height:1.6}
 
-  </style>
+/* ── 任务卡片切换按钮 ── */
+.task-head{display:flex;align-items:center;justify-content:space-between}
+.task-toggle{border:0;background:transparent;color:rgba(255,255,255,.55);font-size:16px;cursor:pointer;padding:2px 6px;border-radius:4px;line-height:1}
+.task-toggle:hover{color:#fff;background:rgba(255,255,255,.12)}
+/* ── 批量跑区下拉：实色背景 + 高对比，避免被玻璃层覆盖 ── */
+#multi-area-mode{
+  background:#ffffff!important;color:#111111!important;
+  border:1.5px solid var(--line)!important;border-radius:12px!important;
+  -webkit-text-fill-color:#111111!important;color-scheme:light;
+  opacity:1!important;
+}
+#multi-area-mode option{background:#ffffff!important;color:#111111!important;}
+body.dark #multi-area-mode{
+  background:#111111!important;color:#f2f2f2!important;
+  border-color:#2a2a2a!important;-webkit-text-fill-color:#f2f2f2!important;color-scheme:dark;
+}
+body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!important;}
+</style>
 </head>
 <body>
 <div class="stage">
@@ -900,11 +917,13 @@ body.dark .osm-tip{background:rgba(22,22,22,.94);color:#ddd}
           </div>
 
           <div class="app-card task-card">
-            <span class="v-label">本学期任务</span>
-            <div class="t-num">已完成 <b id="st-qualified">—</b> / <span id="st-target">—</span> 次</div>
+            <div class="task-head"><span class="v-label">本学期任务</span><button class="task-toggle" id="btn-task-mode" type="button" title="切换显示">⇄</button></div>
+            <div class="t-num" id="task-num-dist">有效累计 <b id="st-mileage">—</b> / <span id="st-target-km">—</span> km</div>
+            <div class="t-num" id="task-num-count" hidden>已完成 <b id="st-qualified">—</b> / <span id="st-target">—</span> 次</div>
             <div class="progress"><i id="task-bar"></i></div>
-            <div class="task-meta"><span id="st-mileage">累计 — km</span><span id="st-morning">晨跑 — 次</span></div>
-            <div class="task-meta2"><span id="st-remain">还差 — 次</span><span id="st-avg">均次 — km</span></div>
+            <div class="task-meta" id="task-meta-dist"><span id="st-morning">晨跑 — 次</span></div>
+            <div class="task-meta" id="task-meta-count" hidden><span id="st-morning2">晨跑 — 次</span></div>
+            <div class="task-meta2"><span id="st-remain">还差 — km</span><span id="st-avg">均次 — km</span></div>
           </div>
 
           <div class="plan-strip" id="plan-strip" hidden>
@@ -976,7 +995,8 @@ body.dark .osm-tip{background:rgba(22,22,22,.94);color:#ddd}
             <div class="set-hint">登录成功后自动加入账号库。点击“切换”即可使用对应账号的登录态和设备身份；每个账号可单独绑定人脸方案。</div>
             <div class="m-field" style="margin:10px 0 8px"><select id="account-switch-select" class="account-switch-select"><option value="">暂无账号</option></select></div>
             <div class="account-current" id="account-current">读取中…</div>
-            <div class="plan-row" style="margin:10px 0 8px"><label>同步跑错峰区间（秒）</label><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><input id="multi-gap-min" inputmode="numeric" placeholder="10"><input id="multi-gap-max" inputmode="numeric" placeholder="30"></div><small>10~30 秒；每批在这个区间随机取一个秒数再错开。</small></div>
+            <div class="plan-row" style="margin:10px 0 8px"><label>同步跑错峰区间（秒）</label><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><input id="multi-gap-min" inputmode="numeric" placeholder="10"><input id="multi-gap-max" inputmode="numeric" placeholder="30"></div><small id="multi-gap-note">10~30 秒；每批在这个区间随机取一个秒数再错开。</small></div>
+            <div class="plan-row" style="margin:10px 0 8px"><label>批量跑区</label><select id="multi-area-mode"><option value="">加载跑区中…</option></select><small>选择具体跑区=所有账号都跑这个跑区；最后一项「随机跑区」=每个账号从自己的学校跑区里随机抽，再随机选该跑区的一条轨迹。</small></div>
             <div class="set-hint" id="sync-hint">勾选要一起跑的账号；主页点「开始跑步」会按上面的区间随机错开，未勾选的不跑。</div>
             <div class="account-sync-list" id="account-sync-list"></div>
             <button class="m-btn sm gold" id="btn-account-add" style="width:100%;margin-top:9px">登录 / 添加新账号</button>
@@ -2164,6 +2184,7 @@ function applySession(){
   const areas=session.run_areas||[];
   $('sel-area').innerHTML=areas.map((a,i)=>`<option value="${i}">${esc(a.raName||'跑区 '+(i+1))}</option>`).join('')||'<option value="—">无可用跑区</option>';
   $('dr-area').innerHTML=$('sel-area').innerHTML;
+  renderMultiAreaOptions();
   if(areas.length)areaChanged();
   updateFaceHint();
   renderFaces();
@@ -2181,26 +2202,73 @@ async function loadStats(){
     const d=await call('sport_info',sportBody());
     const st=d.stat||d.data||{};
     const q=st.qualifiedCount??'—',tg=st.raTargetNum??'—';
-    $('st-qualified').textContent=q;$('st-target').textContent=tg;
-    $('st-mileage').textContent='累计 '+(st.totalMileage??st.distance??'—')+' km';
-    $('st-morning').textContent='晨跑 '+(st.morningQualifiedCount??'—')+' 次';
-    if(q!=='—'&&tg!=='—'&&+tg>0)$('task-bar').style.width=Math.min(q/tg*100,100)+'%';
-    // 还差几次、按历史均次估算还差多少公里
+    const recs=(d.records&&d.records.data)||{};
+    const recKm=Number(recs.sumKm)||0,num=Number(recs.sumNumber)||0;
+    const avg=num>0&&recKm>0?(recKm/num).toFixed(2):'—';
+    const area=(session.run_areas||[])[Number($('sel-area').value)]||(session.run_areas||[])[0]||{};
+    const km=Number(st.distance??recs.sumKm??st.totalMileage);
+    const targetKm=Number(area.raMileageNum??st.raMileageNum??0);
+    const fmt=n=>Number.isFinite(n)?(Math.round(n*10)/10).toString():'—';
     const qn=Number(q),tn=Number(tg);
-    if(Number.isFinite(qn)&&Number.isFinite(tn)&&tn>0){
-      const left=Math.max(0,tn-qn);
-      $('st-remain').textContent=left>0?`还差 ${left} 次达标`:'已达标 ✓';
-      const recs=(d.records&&d.records.data)||{};
-      const km=Number(recs.sumKm)||0,num=Number(recs.sumNumber)||0;
-      if(num>0&&km>0){
-        const avg=km/num;
-        $('st-avg').textContent=left>0?`均次 ${avg.toFixed(2)} km · 约 ${(left*avg).toFixed(1)} km`:`均次 ${avg.toFixed(2)} km`;
-      }else $('st-avg').textContent='均次 — km';
+    const morning=st.morningQualifiedCount??'—';
+
+    // 两种模式共用数据
+    $('st-qualified').textContent=q;$('st-target').textContent=tg;
+    $('st-mileage').textContent=Number.isFinite(km)?fmt(km):'—';
+    $('st-target-km').textContent=targetKm>0?fmt(targetKm):'—';
+    $('st-morning').textContent='晨跑 '+morning+' 次';
+    $('st-morning2').textContent='晨跑 '+morning+' 次';
+
+    // 进度条 + 还差 + 均次：按当前模式算
+    const isDist=$('task-num-dist')&&!$('task-num-dist').hidden;
+    if(isDist){
+      if(Number.isFinite(km)&&targetKm>0){
+        $('task-bar').style.width=Math.min(km/targetKm*100,100)+'%';
+        const leftKm=Math.max(0,targetKm-km);
+        $('st-remain').textContent=leftKm>0?`还差 ${fmt(leftKm)} km`:'已达标 ✓';
+      }else $('st-remain').textContent='还差 — km';
+    }else{
+      if(Number.isFinite(qn)&&Number.isFinite(tn)&&tn>0){
+        $('task-bar').style.width=Math.min(qn/tn*100,100)+'%';
+        const left=Math.max(0,tn-qn);
+        $('st-remain').textContent=left>0?`还差 ${left} 次达标`:'已达标 ✓';
+      }
     }
+    $('st-avg').textContent='均次 '+avg+' km';
   }catch(e){/* 静默 */}
 }
 
+/* ── 任务卡片模式切换 ── */
+try{
+  const saved=localStorage.getItem('moli_task_mode');
+  const isCount=saved==='count';
+  $('task-num-dist').hidden=isCount;
+  $('task-num-count').hidden=!isCount;
+  $('task-meta-dist').hidden=isCount;
+  $('task-meta-count').hidden=!isCount;
+  $('btn-task-mode').addEventListener('click',()=>{
+    const nowCount=!$('task-num-count').hidden;
+    $('task-num-dist').hidden=!nowCount;
+    $('task-num-count').hidden=nowCount;
+    $('task-meta-dist').hidden=!nowCount;
+    $('task-meta-count').hidden=nowCount;
+    localStorage.setItem('moli_task_mode',nowCount?'dist':'count');
+    loadStats();
+  });
+}catch(e){}
+
 /* ── 跑步任务 ── */
+function renderMultiAreaOptions(){
+  const sel=$('multi-area-mode');if(!sel)return;
+  const areas=(session?.run_areas||[]).map(a=>a.raName||'').filter(Boolean);
+  const prev=sel.value;
+  sel.innerHTML=areas.map((name,i)=>`<option value="${i}">${esc(name)}</option>`).join('')
+    +'<option value="__random__">随机跑区</option>';
+  const current=(session?.run_areas||[])[Number($('sel-area').value)];
+  const fallback=current?.raName?String((session.run_areas||[]).findIndex(a=>a.raName===current.raName)):'0';
+  const keep=prev&&[...sel.options].some(o=>o.value===prev)?prev:(areas.length?fallback:'__random__');
+  sel.value=keep||'__random__';
+}
 function areaChanged(){
   const a=(session?.run_areas||[])[Number($('sel-area').value)];
   if(!a)return;
@@ -2210,13 +2278,16 @@ function areaChanged(){
   $('kv-target').textContent=min+'~'+max+' km';
   $('in-dist').placeholder='建议 '+(min*1000|0)+'~'+(max*1000|0)+' 米';
 }
-$('sel-area').addEventListener('change',areaChanged);
+$('sel-area').addEventListener('change',()=>{areaChanged();loadStats();});
 
 $('btn-yunrun').addEventListener('click',async()=>{
   if(!session)return;
   const btn=$('btn-yunrun'),note=$('run-note');note.className='task-note';note.textContent='提交中…';
-  const a=(session.run_areas||[])[Number($('sel-area').value)];
-  if(!a){note.className='task-note err';note.textContent='请先选择跑区';return;}
+  const pick=($('multi-area-mode')&&$('multi-area-mode').value)||'';
+  const randomArea=pick==='__random__';
+  const a=randomArea?null:(session.run_areas||[])[Number(pick)];
+  const areaMode=randomArea?'random':'single';
+  if(!randomArea&&!a){note.className='task-note err';note.textContent='请先在批量跑区里选择具体跑区或随机跑区';return;}
   let ids=readSyncIds();
   if(!ids.length&&!accountRows.length){
     try{await loadAccounts();}catch(e){}
@@ -2224,7 +2295,7 @@ $('btn-yunrun').addEventListener('click',async()=>{
   }
   if(!ids.length){note.className='task-note err';note.textContent='请先在「设置 → 多账号管理」勾选要一起跑的账号。';return;}
   const activeId=activeAccountId();
-  if(ids.includes(activeId)&&a.runFaceStatus==='Y'&&!faceCount){
+  if(areaMode==='single'&&ids.includes(activeId)&&a&&a.runFaceStatus==='Y'&&!faceCount){
     note.className='task-note err';note.textContent='当前跑区需要刷脸，请先在「设置」添加人脸照片。';return;
   }
   const dist=Number($('in-dist').value);
@@ -2232,7 +2303,7 @@ $('btn-yunrun').addEventListener('click',async()=>{
   btn.disabled=true;
   try{
     const [gapMin,gapMax]=syncGapRange();
-    const body={ids,target_distance:dist,ra_name:a.raName||'',fast:$('sel-speed').value==='fast',gap_min_seconds:gapMin,gap_max_seconds:gapMax};
+    const body={ids,target_distance:dist,ra_name:areaMode==='single'?(a&&a.raName||''):'',area_mode:areaMode,fast:$('sel-speed').value==='fast',gap_min_seconds:gapMin,gap_max_seconds:gapMax};
     // 跑步参数（配速/步频/步幅/拟真风格）：所有账号共用当前设置，后台再用本机文件兜底
     if(runOpts){
       if(runOpts.pace_range_min_per_km)body.pace_range_min_per_km=runOpts.pace_range_min_per_km;
@@ -2240,7 +2311,7 @@ $('btn-yunrun').addEventListener('click',async()=>{
       if(runOpts.stride_range_m)body.stride_range_m=runOpts.stride_range_m;
       if(runOpts.style)body.style=runOpts.style;
     }
-    note.textContent=`正在同步启动 ${ids.length} 个账号（${gapMin}~${gapMax} 秒内随机错开）…`;
+    note.textContent=`正在同步启动 ${ids.length} 个账号（${gapMin}~${gapMax} 秒内随机错开，跑区策略：${areaMode==='random'?'随机跑区':'单跑区'}）…`;
     const d=await call('multi_run',body);
     const items=Array.isArray(d.items)?d.items:[];
     if(!items.length)throw Error('没有账号启动');
@@ -2335,9 +2406,10 @@ function renderMultiFast(items){
   const bad=items.filter(it=>!it.ok||(it.result&&it.result.qualified===false));
   const lines=items.map(it=>{
     const who=esc(it.user||it.id||'账号');
-    if(!it.ok)return `${who}：失败 ${esc(it.error||'未知错误')}`;
+    const area=it.ra_name?` · ${esc(it.ra_name)}`:'';
+    if(!it.ok)return `${who}${area}：失败 ${esc(it.error||'未知错误')}`;
     const r=it.result||{};
-    return `${who}：${r.qualified===false?'不合格':'完成'}${(r.msg||r.reason)?' · '+esc(r.msg||r.reason):''}`;
+    return `${who}${area}：${r.qualified===false?'不合格':'完成'}${(r.msg||r.reason)?' · '+esc(r.msg||r.reason):''}`;
   });
   $('run-state').textContent=bad.length?'部分失败':'完成';
   $('run-state-sub').textContent=`${items.length-bad.length}/${items.length} 个账号成功`;
@@ -2369,10 +2441,11 @@ function startMultiPoll(items,gap){
       let sum=0,running=0,done=0,failed=0;
       const lines=state.map(it=>{
         const prog=runProgress(it);
-        if(it.status==='done'){done++;sum+=1;return `${esc(it.user||it.id)}：完成 ${esc(it.result||'')}`;}
-        if(it.status==='failed'){failed++;return `${esc(it.user||it.id)}：失败 ${esc(it.result||it.error||'')}`;}
+        const who=esc(it.user||it.id)+(it.ra_name?` · ${esc(it.ra_name)}`:'');
+        if(it.status==='done'){done++;sum+=1;return `${who}：完成 ${esc(it.result||'')}`;}
+        if(it.status==='failed'){failed++;return `${who}：失败 ${esc(it.result||it.error||'')}`;}
         running++;sum+=prog?prog.frac:0;
-        return `${esc(it.user||it.id)}：${it.status==='running'?'进行中':'排队'}${prog?' · '+esc(prog.label):''}`;
+        return `${who}：${it.status==='running'?'进行中':'排队'}${prog?' · '+esc(prog.label):''}`;
       });
       $('run-state').textContent=`${done+failed}/${state.length}`;
       $('run-state-sub').textContent=`进行 ${running} · 完成 ${done}`+(failed?` · 失败 ${failed}`:'');
@@ -2761,15 +2834,21 @@ function readSyncIds(){
 function saveSyncIds(ids){
   try{localStorage.setItem(LS.sync,JSON.stringify([...new Set(ids)]));}catch(e){}
 }
+function multiAreaModeValue(){
+  const el=$('multi-area-mode');
+  return el&&el.value==='__random__'?'random':'single';
+}
 function syncGapRange(){
-  const rawMin=Number(($('multi-gap-min')||{}).value);
-  const rawMax=Number(($('multi-gap-max')||{}).value);
+  const readGap=(id,fallback)=>{
+    const raw=(($(id)||{}).value??'').trim();
+    if(raw==='')return fallback;
+    const n=Number(raw);
+    return Number.isFinite(n)?Math.max(0,Math.min(3600,Math.round(n))):fallback;
+  };
   const savedMin=Number(runOpts&&runOpts.multi_gap_min_seconds);
   const savedMax=Number(runOpts&&runOpts.multi_gap_max_seconds);
-  let lo=Number.isFinite(rawMin)&&rawMin>0?rawMin:(Number.isFinite(savedMin)&&savedMin>0?savedMin:10);
-  let hi=Number.isFinite(rawMax)&&rawMax>0?rawMax:(Number.isFinite(savedMax)&&savedMax>0?savedMax:30);
-  lo=Math.max(10,Math.min(30,Math.round(lo)));
-  hi=Math.max(10,Math.min(30,Math.round(hi)));
+  let lo=readGap('multi-gap-min',Number.isFinite(savedMin)&&savedMin>=0?savedMin:10);
+  let hi=readGap('multi-gap-max',Number.isFinite(savedMax)&&savedMax>=0?savedMax:30);
   if(lo>hi)[lo,hi]=[hi,lo];
   return [lo,hi];
 }
@@ -2777,10 +2856,18 @@ function updateSyncHint(){
   const el=$('sync-hint');if(!el)return;
   const n=readSyncIds().length;
   const [lo,hi]=syncGapRange();
+  const note=$('multi-gap-note');
+  if(note)note.textContent=`${lo}~${hi} 秒；每批在这个区间随机取一个秒数再错开。`;
   el.textContent=n
     ?`已勾选 ${n} 个账号；主页点「开始跑步」会在 ${lo}~${hi} 秒之间随机取一个间隔错开，未勾选的不跑。`
-    :'还没有勾选账号；勾选后主页「开始跑步」才会同步跑。';
+    :`还没有勾选账号；勾选后主页「开始跑步」会在 ${lo}~${hi} 秒之间随机错开。`;
 }
+try{
+  const saved=localStorage.getItem('moli_multi_area_mode');
+  const sel=$('multi-area-mode');
+  if(sel&&saved)sel.value=saved==='random'?'__random__':saved;
+  if(sel)sel.addEventListener('change',()=>localStorage.setItem('moli_multi_area_mode',sel.value));
+}catch(e){}
 async function hydrateSyncSelection(){
   const valid=new Set(accountRows.map(a=>String(a.id)));
   const backend=accountRows.filter(a=>a.sync_selected).map(a=>String(a.id)).filter(id=>valid.has(id));
@@ -3264,8 +3351,8 @@ function fillRunOptions(o,note){
   const c=o.cadence_range_spm||RUN_OPT_DEFAULT.cadence_range_spm;
   const s=o.stride_range_m||RUN_OPT_DEFAULT.stride_range_m;
   const st=o.style||{};
-  if($('multi-gap-min'))$('multi-gap-min').value=Math.max(10,Math.min(30,Number(o.multi_gap_min_seconds)||10));
-  if($('multi-gap-max'))$('multi-gap-max').value=Math.max(10,Math.min(30,Number(o.multi_gap_max_seconds)||30));
+  if($('multi-gap-min'))$('multi-gap-min').value=Math.max(0,Math.min(3600,Number(o.multi_gap_min_seconds)||10));
+  if($('multi-gap-max'))$('multi-gap-max').value=Math.max(0,Math.min(3600,Number(o.multi_gap_max_seconds)||30));
   if(typeof updateSyncHint==='function')updateSyncHint();
   $('ro-pace-min').value=p[0];$('ro-pace-max').value=p[1];
   $('ro-cad-min').value=c[0];$('ro-cad-max').value=c[1];
@@ -3310,6 +3397,7 @@ function readRunOptions(){
 }
 ['multi-gap-min','multi-gap-max'].forEach(id=>{
   const el=$(id);if(!el)return;
+  el.addEventListener('input',()=>updateSyncHint());
   el.addEventListener('change',async()=>{
     const [lo,hi]=syncGapRange();
     $('multi-gap-min').value=lo;$('multi-gap-max').value=hi;
@@ -3391,8 +3479,8 @@ function fillPlan(){
   $('plan-maxday').value=p.max_per_day||'';
   $('plan-gap').value=(p.min_gap_minutes===0?0:(p.min_gap_minutes||''));
   if($('plan-multi-gap-min')){
-    $('plan-multi-gap-min').value=Math.max(10,Math.min(30,Number(p.multi_gap_min_seconds)||10));
-    $('plan-multi-gap-max').value=Math.max(10,Math.min(30,Number(p.multi_gap_max_seconds)||30));
+    $('plan-multi-gap-min').value=Math.max(0,Math.min(3600,Number(p.multi_gap_min_seconds)||10));
+    $('plan-multi-gap-max').value=Math.max(0,Math.min(3600,Number(p.multi_gap_max_seconds)||30));
   }
   if($('plan-jitter-min'))$('plan-jitter-min').value=(p.jitter_min_minutes??-8);
   if($('plan-jitter-max'))$('plan-jitter-max').value=(p.jitter_max_minutes??8);
@@ -3454,8 +3542,8 @@ $('btn-plan-save').addEventListener('click',async()=>{
     distance:$('plan-distance').value.trim()||2000,
     max_per_day:$('plan-maxday').value.trim()||2,
     min_gap_minutes:$('plan-gap').value.trim()===''?90:$('plan-gap').value.trim(),
-    multi_gap_min_seconds:$('plan-multi-gap-min')?Math.max(10,Math.min(30,Number($('plan-multi-gap-min').value)||10)):10,
-    multi_gap_max_seconds:$('plan-multi-gap-max')?Math.max(10,Math.min(30,Number($('plan-multi-gap-max').value)||30)):30,
+    multi_gap_min_seconds:$('plan-multi-gap-min')?Math.max(0,Math.min(3600,Number($('plan-multi-gap-min').value)||10)):10,
+    multi_gap_max_seconds:$('plan-multi-gap-max')?Math.max(0,Math.min(3600,Number($('plan-multi-gap-max').value)||30)):30,
     jitter_min_minutes:$('plan-jitter-min')?($('plan-jitter-min').value.trim()===''?-8:$('plan-jitter-min').value.trim()):-8,
     jitter_max_minutes:$('plan-jitter-max')?($('plan-jitter-max').value.trim()===''?8:$('plan-jitter-max').value.trim()):8,
     ra_name:$('sel-plan-area').value||'',
