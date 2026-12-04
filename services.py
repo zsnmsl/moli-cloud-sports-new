@@ -742,7 +742,8 @@ async def api_yun_run(req: YunRunRequest):
 def _pick_multi_area(areas: list, wanted_area: str, area_mode: str, school_code: str = ""):
     """从某个账号自己的跑区里选本次跑区；random 绝不跨账号/跨学校。
 
-    随机模式只从「有轨迹文件」的跑区里抽，保证抽到就能生成。
+    随机模式优先从「有轨迹文件」的跑区里抽，保证抽到就能生成；
+    如果一个带轨迹的候选都没有，则回退到当前选中的跑区，再退回该账号的第一个跑区。
     """
     valid = [a for a in (areas or []) if isinstance(a, dict) and str(a.get("raName") or "").strip()]
     if not valid:
@@ -751,9 +752,15 @@ def _pick_multi_area(areas: list, wanted_area: str, area_mode: str, school_code:
     if mode == "random":
         with_tracks = [a for a in valid
                        if _multi_track_files(school_code, str(a.get("raName") or "").strip())]
-        if not with_tracks:
-            return None
-        return random.choice(with_tracks)
+        if with_tracks:
+            return random.choice(with_tracks)
+        # 回退顺序：当前选中跑区 -> 账号第一个跑区。
+        # 目的：随机池为空时不要直接把账号判失败；真正没有轨迹时让该账号在提交阶段单独失败。
+        if wanted_area:
+            for area in valid:
+                if str(area.get("raName") or "").strip() == wanted_area:
+                    return area
+        return valid[0]
     if wanted_area:
         for area in valid:
             if str(area.get("raName") or "").strip() == wanted_area:
@@ -819,16 +826,24 @@ async def api_multi_preflight(req: MultiPreflightRequest):
             item["face_profile"] = profile
             item["face_count"] = face_count
             if area_mode == "random":
-                # 随机跑区：只检查「有轨迹文件」的候选跑区；其他跑区缺轨迹不影响本次可跑。
+                # 随机跑区：优先从「有轨迹文件」的候选跑区里抽。
                 candidates = [a for a in areas
                               if _multi_track_files(item["school_code"], str(a.get("raName") or "").strip())]
-                if not candidates:
-                    raise AppError("该账号所有跑区都没有轨迹文件")
-                checked_areas = candidates
-                item["ra_name"] = " / ".join(str(a.get("raName") or "") for a in candidates)
-                item["track_count"] = max(len(_multi_track_files(item["school_code"], str(a.get("raName") or "").strip())) for a in candidates)
-                # 候选里需要刷脸的跑区，才要求人脸
-                needs_face = any(str(a.get("runFaceStatus") or "") == "Y" for a in candidates)
+                if candidates:
+                    checked_areas = candidates
+                    item["ra_name"] = " / ".join(str(a.get("raName") or "") for a in candidates)
+                    item["track_count"] = max(len(_multi_track_files(item["school_code"], str(a.get("raName") or "").strip())) for a in candidates)
+                else:
+                    # 随机池为空：预检只给警告并回退当前跑区，不用“无候选”把整个账号判死。
+                    # 实际提交仍会走同一个回退跑区；若连默认轨迹都没有，只影响该账号。
+                    fallback = next((a for a in areas
+                                     if str(a.get("raName") or "").strip() == wanted_area), areas[0])
+                    checked_areas = [fallback]
+                    item["ra_name"] = str(fallback.get("raName") or "")
+                    item["track_count"] = len(_multi_track_files(item["school_code"], item["ra_name"]))
+                    item["warnings"].append("没有带轨迹的随机候选跑区，已回退当前跑区；若该跑区也没有轨迹，提交会失败")
+                # 候选/回退里需要刷脸的跑区，才要求人脸
+                needs_face = any(str(a.get("runFaceStatus") or "") == "Y" for a in checked_areas)
                 if needs_face and face_count <= 0:
                     raise AppError("可跑候选跑区需要刷脸，但账号没有可用的人脸照片")
             else:

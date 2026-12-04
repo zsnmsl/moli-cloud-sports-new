@@ -2153,6 +2153,8 @@ $('btn-yunrun').addEventListener('click',async()=>{
   const pick=multiOn?(($('multi-area-mode')&&$('multi-area-mode').value)||''):'';
   const randomArea=multiOn&&pick==='__random__';
   const areaIndex=multiOn?Number(pick):Number(($('sel-area')&&$('sel-area').value)||0);
+  // 主页当前跑区同时作为随机模式的后备：随机池为空时后台回退到它。
+  const homeArea=(session.run_areas||[])[Number(($('sel-area')&&$('sel-area').value)||0)];
   const a=randomArea?null:(session.run_areas||[])[areaIndex];
   const areaMode=randomArea?'random':'single';
   if(!randomArea&&!a){note.className='task-note err';note.textContent='请先在批量跑区里选择具体跑区或随机跑区';return;}
@@ -2171,7 +2173,7 @@ $('btn-yunrun').addEventListener('click',async()=>{
   btn.disabled=true;
   try{
     const [gapMin,gapMax]=syncGapRange();
-    const body={ids,target_distance:dist,ra_name:areaMode==='single'?(a&&a.raName||''):'',area_mode:areaMode,fast:$('sel-speed').value==='fast',gap_min_seconds:gapMin,gap_max_seconds:gapMax,multi_enabled:multiOn};
+    const body={ids,target_distance:dist,ra_name:((a||homeArea)&&(a||homeArea).raName||''),area_mode:areaMode,fast:$('sel-speed').value==='fast',gap_min_seconds:gapMin,gap_max_seconds:gapMax,multi_enabled:multiOn};
     // 跑步参数（配速/步频/步幅/拟真风格）：所有账号共用当前设置，后台再用本机文件兜底
     if(runOpts){
       if(runOpts.pace_range_min_per_km)body.pace_range_min_per_km=runOpts.pace_range_min_per_km;
@@ -2869,13 +2871,15 @@ async function preflightMulti(){
   if(!ids.length){if(state)state.textContent='还没有勾选账号，先勾选要预检的账号。';return;}
   const pick=($('multi-area-mode')&&$('multi-area-mode').value)||'';
   const randomArea=pick==='__random__';
+  // 预检也带上主页当前跑区，后台在随机池为空时会回退到它。
+  const homeArea=(session.run_areas||[])[Number(($('sel-area')&&$('sel-area').value)||0)];
   const a=randomArea?null:(session.run_areas||[])[Number(pick)];
   const areaMode=randomArea?'random':'single';
   if(!randomArea&&!a){if(state)state.textContent='请先选择具体跑区或随机跑区。';return;}
   ids.forEach(id=>setAccountStatus(id,'wait','预检中…'));
   if(btn){btn.disabled=true;btn.textContent='预检中…';}
   try{
-    const d=await call('multi_preflight',{ids,ra_name:randomArea?'':(a&&a.raName||''),area_mode:areaMode,multi_enabled:true});
+    const d=await call('multi_preflight',{ids,ra_name:((a||homeArea)&&(a||homeArea).raName||''),area_mode:areaMode,multi_enabled:true});
     const items=Array.isArray(d.items)?d.items:[];
     items.forEach(it=>{
       const ok=!!it.ok;
