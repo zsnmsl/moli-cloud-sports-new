@@ -230,6 +230,15 @@ class Bridge:
             return self._err(f"参数错误: {e}")
         return self._call(services.api_yun_run(req))
 
+    def multi_run(self, payload=None):
+        """主页「开始跑步」：一次拉起多个已勾选账号，后台按几秒错开。"""
+        p = self._payload(payload)
+        try:
+            req = services.MultiRunRequest(**p)
+        except Exception as e:
+            return self._err(f"参数错误: {e}")
+        return self._call(services.api_multi_run(req))
+
     def record_list(self, payload=None):
         """列出我自己的运动记录（用于挑一条来校准）。"""
         body = payload if isinstance(payload, dict) else {}

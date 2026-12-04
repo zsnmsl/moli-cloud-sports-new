@@ -483,6 +483,13 @@ body.dark .sicons{color:#f5f5f5}
 .account-switch-select{width:100%;border:1.5px solid var(--line);background:var(--card);border-radius:12px;padding:11px 13px;color:var(--ink);font:600 13px var(--font-ui);appearance:auto}
 .account-current{font-size:11px;line-height:1.7;color:var(--muted);margin:2px 0 10px;word-break:break-all}
 .account-current b{color:var(--ink);font-weight:700}
+.account-sync-list{display:grid;gap:8px;margin:2px 0 10px}
+.account-sync-row{display:flex;align-items:flex-start;gap:9px;border:1px solid var(--line);border-radius:12px;padding:9px 10px;font-size:11.5px;line-height:1.5;color:var(--ink);cursor:pointer}
+.account-sync-row.active{border-color:var(--jade2);background:var(--jade-soft)}
+.account-sync-row input{width:16px;height:16px;margin:2px 0 0;flex:0 0 auto;accent-color:var(--jade2)}
+.account-sync-row .who{min-width:0;word-break:break-all}
+.account-sync-row .who b{display:block;font-size:12px;font-weight:700}
+.account-sync-row .who small{display:block;color:var(--muted);font-size:10.5px;margin-top:2px}
 .account-switch-select option{background:var(--card);color:var(--ink)}
 body.dark .account-switch-select{background:#111;color:#f2f2f2;color-scheme:dark;border-color:#2a2a2a}
 body.dark .account-switch-select option{background:#111;color:#f2f2f2}
@@ -964,6 +971,8 @@ body.dark .osm-tip{background:rgba(22,22,22,.94);color:#ddd}
             <div class="set-hint">登录成功后自动加入账号库。点击“切换”即可使用对应账号的登录态和设备身份。</div>
             <div class="m-field" style="margin:10px 0 8px"><select id="account-switch-select" class="account-switch-select"><option value="">暂无账号</option></select></div>
             <div class="account-current" id="account-current">读取中…</div>
+            <div class="set-hint" id="sync-hint">勾选要一起跑的账号；主页点「开始跑步」会按 3 秒错开依次启动，未勾选的不跑。</div>
+            <div class="account-sync-list" id="account-sync-list"></div>
             <button class="m-btn sm gold" id="btn-account-add" style="width:100%;margin-top:9px">登录 / 添加新账号</button>
             <button class="m-btn sm danger" id="btn-account-delete-current" style="width:100%;margin-top:8px" disabled>删除当前账号（不删人脸）</button>
             <div class="set-info" id="account-state">读取中…</div>
@@ -1208,7 +1217,7 @@ body.dark .osm-tip{background:rgba(22,22,22,.94);color:#ddd}
           <details class="app-card set-acc">
             <summary><span class="v-label">关于</span><i class="acc-chev">▾</i></summary>
             <div class="acc-body">
-            <div class="ab-top"><b>茉莉 · 云运动</b><span class="pill gold">v1.5</span></div>
+            <div class="ab-top"><b>茉莉 · 云运动</b><span class="pill gold">v1.6</span></div>
             <p class="ab-desc">校园跑步 App「云运动」的第三方桌面客户端，仅供学习交流与技术研究。账号、轨迹、照片等数据只存本机。</p>
             <button class="ab-url" id="btn-repo" type="button">github.com/zsnmsl/moli-cloud-sports-new</button>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px">
@@ -1337,7 +1346,7 @@ body.dark .osm-tip{background:rgba(22,22,22,.94);color:#ddd}
 if(location.search.indexOf('mode=app')>=0||location.hash==='#app')document.body.classList.add('app-mode');
 
 const $=id=>document.getElementById(id);
-const LS={session:'moli_mobile_session',acct:'moli_mobile_account',uuid:'moli_uuid',device:'moli_device_name',version:'moli_app_version',cfg:'moli_mobile_settings'};
+const LS={session:'moli_mobile_session',acct:'moli_mobile_account',uuid:'moli_uuid',device:'moli_device_name',version:'moli_app_version',cfg:'moli_mobile_settings',sync:'moli_sync_accounts'};
 
 let cfg={};try{cfg=JSON.parse(localStorage.getItem(LS.cfg)||'{}')||{};}catch(e){}
 let session=null;try{session=JSON.parse(localStorage.getItem(LS.session)||'null');}catch(e){}
@@ -2210,29 +2219,46 @@ $('btn-yunrun').addEventListener('click',async()=>{
   const btn=$('btn-yunrun'),note=$('run-note');note.className='task-note';note.textContent='提交中…';
   const a=(session.run_areas||[])[Number($('sel-area').value)];
   if(!a){note.className='task-note err';note.textContent='请先选择跑区';return;}
-  if(a.runFaceStatus==='Y'&&!faceCount){note.className='task-note err';note.textContent='该跑区需要刷脸，请先在「设置」添加人脸照片。';return;}
+  let ids=readSyncIds();
+  if(!ids.length&&!accountRows.length){
+    try{await loadAccounts();}catch(e){}
+    ids=readSyncIds();
+  }
+  if(!ids.length){note.className='task-note err';note.textContent='请先在「设置 → 多账号管理」勾选要一起跑的账号。';return;}
+  const activeId=activeAccountId();
+  if(ids.includes(activeId)&&a.runFaceStatus==='Y'&&!faceCount){
+    note.className='task-note err';note.textContent='当前跑区需要刷脸，请先在「设置」添加人脸照片。';return;
+  }
   const dist=Number($('in-dist').value);
   if(!dist||dist<1||dist>5000){note.className='task-note err';note.textContent='目标距离需在 1~5000 米之间';return;}
   btn.disabled=true;
   try{
-    const body={user:session.user,school_code:session.school_code,uuid:session.uuid,device_name:session.device_name,
-      token:session.token,target_distance:dist,ra_name:a.raName,fast:$('sel-speed').value==='fast',
-    };
-    // 跑步参数（配速/步频/步幅/拟真风格）：设置页存的那份也一起带上，后台再用本机文件兜底
+    const body={ids,target_distance:dist,ra_name:a.raName||'',fast:$('sel-speed').value==='fast',gap_seconds:3};
+    // 跑步参数（配速/步频/步幅/拟真风格）：所有账号共用当前设置，后台再用本机文件兜底
     if(runOpts){
       if(runOpts.pace_range_min_per_km)body.pace_range_min_per_km=runOpts.pace_range_min_per_km;
       if(runOpts.cadence_range_spm)body.cadence_range_spm=runOpts.cadence_range_spm;
       if(runOpts.stride_range_m)body.stride_range_m=runOpts.stride_range_m;
       if(runOpts.style)body.style=runOpts.style;
     }
-    const d=await call('yun_run',body);
-    if(d.task_id){
-      note.textContent='任务已创建：'+d.task_id;
-      $('kv-task').textContent=d.task_id.slice(0,8)+'…';
-      $('run-state').textContent='排队';$('run-state-sub').textContent='准备中…';setRing(0);
-      startPoll(d.task_id);
+    note.textContent=`正在同步启动 ${ids.length} 个账号（间隔 3 秒）…`;
+    const d=await call('multi_run',body);
+    const items=Array.isArray(d.items)?d.items:[];
+    if(!items.length)throw Error('没有账号启动');
+    const okCount=items.filter(x=>x.ok).length;
+    if(!okCount){
+      note.className='task-note err';
+      note.innerHTML='启动失败：'+items.filter(x=>!x.ok)
+        .map(x=>`${esc(x.user||x.id||'账号')}：${esc(x.error||'未知错误')}`).join('<br>');
+      return;
     }
-    else{const r=d.result||{},bad=r.qualified===false;note.className='task-note'+(bad?' err':'');note.textContent=(bad?'不合格：':'完成：')+(r.msg||r.reason||JSON.stringify(r));$('run-state').textContent=bad?'不合格':'完成';$('run-ring').style.strokeDashoffset='0';loadStats();}
+    $('kv-task').textContent=items.length+' 个账号';
+    if(d.fast){
+      renderMultiFast(items);
+    }else{
+      $('run-state').textContent='多账号';
+      startMultiPoll(items,Number(d.gap_seconds)||3);
+    }
   }catch(e){note.className='task-note err';note.textContent=e.message;}
   finally{if(!pollTimer)btn.disabled=false;}
 });
@@ -2303,6 +2329,68 @@ function startPoll(taskId){
       if(ticks>3){clearInterval(pollTimer);pollTimer=null;$('btn-yunrun').disabled=false;}
     }
   },2000);
+}
+
+/* ── 多账号同步跑 ── */
+function renderMultiFast(items){
+  const bad=items.filter(it=>!it.ok||(it.result&&it.result.qualified===false));
+  const lines=items.map(it=>{
+    const who=esc(it.user||it.id||'账号');
+    if(!it.ok)return `${who}：失败 ${esc(it.error||'未知错误')}`;
+    const r=it.result||{};
+    return `${who}：${r.qualified===false?'不合格':'完成'}${(r.msg||r.reason)?' · '+esc(r.msg||r.reason):''}`;
+  });
+  $('run-state').textContent=bad.length?'部分失败':'完成';
+  $('run-state-sub').textContent=`${items.length-bad.length}/${items.length} 个账号成功`;
+  setRing(bad.length?0:1);
+  const note=$('run-note');
+  note.className='task-note'+(bad.length?' err':'');
+  note.innerHTML=lines.join('<br>');
+  $('btn-yunrun').disabled=false;
+  loadStats();
+}
+function startMultiPoll(items,gap){
+  clearInterval(pollTimer);
+  let state=items.map(it=>({...it,status:it.task_id?'pending':'failed',result:it.error||'',progress:{}}));
+  $('kv-task').textContent=state.length+' 个账号';
+  $('run-state').textContent='多账号';
+  $('run-state-sub').textContent='0/'+state.length;
+  $('run-note').className='task-note';
+  $('run-note').textContent=`已启动 ${state.filter(x=>x.task_id).length} 个账号，启动间隔 ${gap} 秒；等待中…`;
+  let busy=false;
+  const tick=async()=>{
+    if(busy)return;
+    busy=true;
+    try{
+      state=await Promise.all(state.map(async it=>{
+        if(!it.task_id)return it;
+        try{const t=await call('task',{task_id:it.task_id});return {...it,...t};}
+        catch(e){return {...it,status:'failed',result:e.message};}
+      }));
+      let sum=0,running=0,done=0,failed=0;
+      const lines=state.map(it=>{
+        const prog=runProgress(it);
+        if(it.status==='done'){done++;sum+=1;return `${esc(it.user||it.id)}：完成 ${esc(it.result||'')}`;}
+        if(it.status==='failed'){failed++;return `${esc(it.user||it.id)}：失败 ${esc(it.result||it.error||'')}`;}
+        running++;sum+=prog?prog.frac:0;
+        return `${esc(it.user||it.id)}：${it.status==='running'?'进行中':'排队'}${prog?' · '+esc(prog.label):''}`;
+      });
+      $('run-state').textContent=`${done+failed}/${state.length}`;
+      $('run-state-sub').textContent=`进行 ${running} · 完成 ${done}`+(failed?` · 失败 ${failed}`:'');
+      setRing(state.length?sum/state.length:0);
+      $('run-note').className='task-note';
+      $('run-note').innerHTML=lines.join('<br>');
+      if(state.every(x=>x.status==='done'||x.status==='failed')){
+        clearInterval(pollTimer);pollTimer=null;
+        $('btn-yunrun').disabled=false;
+        $('run-note').className='task-note'+(failed?' err':'');
+        $('run-note').innerHTML=`同步结束：${done} 个完成${failed?`，${failed} 个失败`:''}<br>`+lines.join('<br>');
+        loadStats();
+      }
+    }finally{busy=false;}
+  };
+  pollTimer=setInterval(tick,2000);
+  tick();
 }
 
 /* ── 记录页（have_yd_info → crsReocordInfoList） ── */
@@ -2652,10 +2740,54 @@ $('btn-face-profile-delete').addEventListener('click',async()=>{
   try{const r=await call('face_profile_delete',{name:faceActive});faceActive=r.active;await renderFaces();}catch(e){$('face-hint').textContent=e.message;}
 });
 
+function activeAccountId(){
+  const a=accountRows.find(x=>session&&String(x.school_code)===String(session.school_code)&&String(x.user)===String(session.user));
+  return a?String(a.id):'';
+}
+function readSyncIds(){
+  const valid=new Set(accountRows.map(a=>String(a.id)));
+  let ids=null;
+  try{
+    const raw=localStorage.getItem(LS.sync);
+    if(raw!==null){const arr=JSON.parse(raw);if(Array.isArray(arr))ids=arr.map(String);}
+  }catch(e){}
+  if(ids===null){const active=activeAccountId();ids=active?[active]:[];}
+  const filtered=[...new Set(ids.filter(id=>valid.has(id)))];
+  if(ids.length>0&&filtered.length===0){const active=activeAccountId();return active?[active]:[];}
+  return filtered;
+}
+function saveSyncIds(ids){
+  try{localStorage.setItem(LS.sync,JSON.stringify([...new Set(ids)]));}catch(e){}
+}
+function updateSyncHint(){
+  const el=$('sync-hint');if(!el)return;
+  const n=readSyncIds().length;
+  el.textContent=n
+    ?`已勾选 ${n} 个账号；主页点「开始跑步」会按 3 秒错开依次启动，未勾选的不跑。`
+    :'还没有勾选账号；勾选后主页「开始跑步」才会同步跑。';
+}
+function renderSyncAccounts(){
+  const list=$('account-sync-list');if(!list)return;
+  if(!accountRows.length){
+    list.innerHTML='<div class="set-hint" style="margin:0">还没有已保存账号，先登录添加。</div>';
+    updateSyncHint();return;
+  }
+  const active=activeAccountId(), selected=new Set(readSyncIds());
+  list.innerHTML=accountRows.map(a=>{
+    const id=String(a.id);
+    return `<label class="account-sync-row${id===active?' active':''}"><input type="checkbox" data-sync-id="${esc(id)}"${selected.has(id)?' checked':''}><span class="who"><b>${esc(a.real_name||a.user)}${id===active?' · 当前':''}</b><small>学号 ${esc(a.user)} · ${esc(a.school||a.school_code)}</small></span></label>`;
+  }).join('');
+  list.querySelectorAll('input[data-sync-id]').forEach(cb=>cb.addEventListener('change',()=>{
+    saveSyncIds([...list.querySelectorAll('input[data-sync-id]:checked')].map(x=>x.dataset.syncId));
+    updateSyncHint();
+  }));
+  updateSyncHint();
+}
 async function loadAccounts(){
   const box=$('account-current');if(!box)return;
   try{accountRows=(await call('account_list')).accounts||[];}catch(e){$('account-state').textContent=e.message;return;}
   updateHomeAccount();
+  renderSyncAccounts();
   const a=accountRows.find(x=>session&&String(x.school_code)===String(session.school_code)&&String(x.user)===String(session.user));
   box.innerHTML=a
     ? `<b>${esc(a.real_name||a.user)}</b> · 学号 ${esc(a.user)}<br>${esc(a.device_name)} · ${a.has_password?'已存密码':'仅保存登录态'}`

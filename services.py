@@ -53,6 +53,12 @@ _tasks: dict[str, dict] = {}
 _running_users: set[str] = set()  # 仅防同一账号重复提交，单事件循环内无需锁
 
 
+def _run_key(school_code: str, user: str) -> str:
+    """同校同学号才算同一个账号；不同学校相同学号可以同时跑。"""
+    return f"{str(school_code or '').strip()}:{str(user or '').strip()}"
+
+
+
 
 _school_cache: dict[str, dict] = {}
 _cache_loaded: bool = False
@@ -359,6 +365,21 @@ class YunRunRequest(BaseModel):
     face_base64: Optional[str] = None
 
 
+class MultiRunRequest(BaseModel):
+    """主页「开始跑步」一次拉起多个已勾选账号。"""
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[str]
+    target_distance: int
+    ra_name: str = ""
+    fast: bool = False
+    pace_range_min_per_km: Optional[Tuple[float, float]] = None
+    cadence_range_spm: Optional[Tuple[float, float]] = None
+    stride_range_m: Optional[Tuple[float, float]] = None
+    style: Optional[dict] = None
+    gap_seconds: float = 3.0
+
+
 class HaveYdInfoRequest(BaseModel):
     school_code: str
     uuid: str
@@ -502,7 +523,7 @@ async def _do_yun_run(task_id: str, user: str, kwargs: dict):
         status, result_str = "failed", str(e)
         logger.exception("[_do_yun_run] task_id=%s 异常", task_id)
     finally:
-        _running_users.discard(user)
+        _running_users.discard(_run_key(kwargs.get("school_code", ""), user))
         temp_face_path = kwargs.get("face_image_path")
         if temp_face_path:
             import os
@@ -579,7 +600,8 @@ async def api_yun_run(req: YunRunRequest):
 
     if req.fast is not None:
         kwargs["fast"] = req.fast
-    if req.user in _running_users:
+    run_key = _run_key(req.school_code, req.user)
+    if run_key in _running_users:
         raise AppError("该账号当前正在跑步，请稍后再试")
     face_image_path = None
     if req.face_base64:
@@ -591,7 +613,7 @@ async def api_yun_run(req: YunRunRequest):
             kwargs["face_image_paths"] = pool
 
     if req.fast:
-        _running_users.add(req.user)
+        _running_users.add(run_key)
         try:
             result = await yun_run(**kwargs)
         except Exception as e:
@@ -599,7 +621,7 @@ async def api_yun_run(req: YunRunRequest):
                              (datetime.now() - start).total_seconds(), e)
             raise
         finally:
-            _running_users.discard(req.user)
+            _running_users.discard(run_key)
             if face_image_path:
                 import os
                 if os.path.exists(face_image_path):
@@ -615,10 +637,131 @@ async def api_yun_run(req: YunRunRequest):
             "result": None, "progress": {},          # 界面圆环读这个（纯本机数据，不额外发包）
             "created_at": datetime.now(), "updated_at": datetime.now(),
         }
-        _running_users.add(req.user)
+        _running_users.add(run_key)
         asyncio.create_task(_do_yun_run(task_id, req.user, kwargs))
         logger.info("[/yun_run] 任务已创建 task_id=%s", task_id)
         return {"task_id": task_id, "status": "pending"}
+
+
+async def api_multi_run(req: MultiRunRequest):
+    """主页「开始跑步」：一次拉起多个已勾选账号，账号之间按 gap_seconds 错开。
+
+    - 每个账号用自己的 token / 设备身份 / 跑区，不依赖当前界面单例；
+    - 优先匹配当前选中的跑区名，没有就退回该账号自己的第一个跑区；
+    - 某个账号失败只记录该条错误，不影响其他账号；
+    - 慢速返回各自 task_id，由界面轮询；快速并发跑完后返回结果。
+    """
+    if not 1 <= int(req.target_distance) <= 5000:
+        raise AppError("target_distance 需在 1~5000 米之间")
+    ids: list[str] = []
+    for raw in req.ids:
+        account_id = str(raw).strip()
+        if account_id and account_id not in ids:
+            ids.append(account_id)
+    if not ids:
+        raise AppError("没有勾选要一起跑的账号")
+    if len(ids) > 20:
+        raise AppError("一次最多同时跑 20 个账号")
+
+    gap = max(1.0, min(10.0, float(req.gap_seconds or 3.0)))
+    wanted_area = (req.ra_name or "").strip()
+    items: list[dict] = []
+
+    for account_id in ids:
+        item = {
+            "id": account_id, "user": "", "school_code": "", "ra_name": "",
+            "ok": False, "task_id": None, "result": None, "error": "",
+        }
+        try:
+            session = accounts.get_session(account_id)
+            item["user"] = str(session.get("user") or "")
+            item["school_code"] = str(session.get("school_code") or "")
+            areas = session.get("run_areas") or []
+            area = None
+            if wanted_area and areas:
+                area = next(
+                    (a for a in areas
+                     if str(a.get("raName") or "").strip() == wanted_area),
+                    None,
+                )
+            if area is None and areas:
+                area = areas[0]
+            if not area:
+                raise AppError("该账号没有可用跑区，请先切换账号刷新跑区")
+            ra_name = str(area.get("raName") or wanted_area)
+            item["ra_name"] = ra_name
+            item["_req"] = YunRunRequest(
+                user=item["user"],
+                school_code=item["school_code"],
+                uuid=str(session.get("uuid") or ""),
+                device_name=str(session.get("device_name") or ""),
+                token=str(session.get("token") or ""),
+                target_distance=int(req.target_distance),
+                ra_name=ra_name,
+                fast=bool(req.fast),
+                pace_range_min_per_km=req.pace_range_min_per_km,
+                cadence_range_spm=req.cadence_range_spm,
+                stride_range_m=req.stride_range_m,
+                style=req.style,
+            )
+        except Exception as e:  # noqa: BLE001 - 单账号失败不拖累整组
+            item["error"] = getattr(e, "detail", None) or str(e)
+            logger.warning("[multi_run] 账号 %s 准备失败：%s", account_id, item["error"])
+        items.append(item)
+
+    valid = [it for it in items if it.get("_req") is not None]
+    if valid and req.fast:
+        async def _start_one(it: dict) -> None:
+            try:
+                result = await api_yun_run(it["_req"])
+                it["ok"] = True
+                it["result"] = result.get("result") if isinstance(result, dict) else result
+                logger.info("[multi_run] %s 快速完成", it.get("user") or it["id"])
+            except Exception as e:  # noqa: BLE001
+                it["ok"] = False
+                it["error"] = getattr(e, "detail", None) or str(e)
+                logger.warning("[multi_run] %s 快速失败：%s", it.get("user") or it["id"], it["error"])
+
+        tasks = []
+        started = False
+        for it in valid:
+            if started:
+                await asyncio.sleep(gap)
+            started = True
+            tasks.append(asyncio.create_task(_start_one(it)))
+        if tasks:
+            await asyncio.gather(*tasks)
+    elif valid:
+        started = False
+        for it in valid:
+            if started:
+                await asyncio.sleep(gap)
+            started = True
+            try:
+                result = await api_yun_run(it["_req"])
+                task_id = (result or {}).get("task_id") if isinstance(result, dict) else ""
+                if not task_id:
+                    raise AppError("后台没有返回任务号")
+                it["ok"] = True
+                it["task_id"] = task_id
+                logger.info(
+                    "[multi_run] %s 已启动 task=%s 跑区=%s",
+                    it.get("user") or it["id"], task_id, it.get("ra_name"),
+                )
+            except Exception as e:  # noqa: BLE001
+                it["ok"] = False
+                it["error"] = getattr(e, "detail", None) or str(e)
+                logger.warning("[multi_run] %s 启动失败：%s", it.get("user") or it["id"], it["error"])
+
+    for it in items:
+        it.pop("_req", None)
+    return {
+        "ok": any(it["ok"] for it in items),
+        "fast": bool(req.fast),
+        "gap_seconds": gap,
+        "items": items,
+    }
+
 
 async def api_get_task(task_id: str):
     row = _tasks.get(task_id)
