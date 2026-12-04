@@ -432,6 +432,17 @@ class MultiRunRequest(BaseModel):
     gap_max_seconds: float = 30.0
     gap_seconds: Optional[float] = None   # 兼容旧调用：给了就按固定值，否则在区间内随机
     vary_metrics: bool = True
+    multi_enabled: bool = True             # 多账号总开关；关闭时只允许单账号
+
+
+class MultiPreflightRequest(BaseModel):
+    """批量预检：只读本机账号、跑区、人脸和轨迹，不发跑步请求。"""
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[str]
+    ra_name: str = ""
+    area_mode: str = "single"
+    multi_enabled: bool = True
 
 
 class HaveYdInfoRequest(BaseModel):
@@ -728,26 +739,121 @@ async def api_yun_run(req: YunRunRequest):
         return {"task_id": task_id, "status": "pending"}
 
 
-def _pick_multi_area(areas: list, wanted_area: str, area_mode: str):
-    """从某个账号自己的跑区里选本次跑区；random 绝不跨账号/跨学校。"""
+def _pick_multi_area(areas: list, wanted_area: str, area_mode: str, school_code: str = ""):
+    """从某个账号自己的跑区里选本次跑区；random 绝不跨账号/跨学校。
+
+    随机模式只从「有轨迹文件」的跑区里抽，保证抽到就能生成。
+    """
     valid = [a for a in (areas or []) if isinstance(a, dict) and str(a.get("raName") or "").strip()]
     if not valid:
         return None
     mode = str(area_mode or "single").strip().lower()
     if mode == "random":
-        return random.choice(valid)
+        with_tracks = [a for a in valid
+                       if _multi_track_files(school_code, str(a.get("raName") or "").strip())]
+        if not with_tracks:
+            return None
+        return random.choice(with_tracks)
     if wanted_area:
         for area in valid:
             if str(area.get("raName") or "").strip() == wanted_area:
                 return area
+        raise ValueError(f"该账号没有跑区「{wanted_area}」，请改用随机跑区或先切换该账号刷新跑区")
     return valid[0]
+
+
+def _multi_track_files(school_code: str, ra_name: str) -> list[str]:
+    tracks_dir = Path(track_gen.DEFAULT_TRACKS_DIR) / str(school_code or "")
+    try:
+        return track_gen.choose_json_files_by_ra_name(ra_name, str(tracks_dir), strict=True)
+    except (FileNotFoundError, ValueError):
+        try:
+            return track_gen.choose_json_files_by_ra_name(ra_name, str(tracks_dir))
+        except (FileNotFoundError, ValueError):
+            return []
+
+
+def _multi_face_pool(session: dict) -> tuple[str, int]:
+    profile = str(session.get("face_profile") or "").strip()
+    if profile:
+        return profile, len(face_profiles.paths_for(profile))
+    active = face_profiles.status().get("active") or ""
+    return active, len(face_profiles.paths_for(active)) if active else 0
+
+
+async def api_multi_preflight(req: MultiPreflightRequest):
+    """批量预检：逐账号检查 token、跑区、人脸和轨迹文件，不发任何跑步请求。"""
+    ids: list[str] = []
+    for raw in req.ids:
+        account_id = str(raw).strip()
+        if account_id and account_id not in ids:
+            ids.append(account_id)
+    if not ids:
+        raise AppError("没有勾选要预检的账号")
+    if len(ids) > 20:
+        raise AppError("一次最多预检 20 个账号")
+    if not req.multi_enabled and len(ids) > 1:
+        raise AppError("多账号批量功能已关闭，请先在多账号管理里打开总开关")
+    area_mode = str(req.area_mode or "single").strip().lower()
+    if area_mode not in ("single", "random"):
+        raise AppError("area_mode 只能是 single 或 random")
+    wanted_area = (req.ra_name or "").strip()
+    items: list[dict] = []
+    for account_id in ids:
+        item = {
+            "id": account_id, "user": "", "school_code": "", "ra_name": "",
+            "ok": False, "error": "", "warnings": [],
+            "face_profile": "", "face_count": 0, "track_count": 0,
+        }
+        try:
+            session = accounts.get_session(account_id)
+            item["user"] = str(session.get("user") or "")
+            item["school_code"] = str(session.get("school_code") or "")
+            if not str(session.get("token") or "").strip():
+                raise AppError("登录态为空，请重新登录该账号")
+            areas = [a for a in (session.get("run_areas") or [])
+                     if isinstance(a, dict) and str(a.get("raName") or "").strip()]
+            if not areas:
+                raise AppError("该账号没有可用跑区，请先切换账号刷新跑区")
+            profile, face_count = _multi_face_pool(session)
+            item["face_profile"] = profile
+            item["face_count"] = face_count
+            if area_mode == "random":
+                # 随机跑区：只检查「有轨迹文件」的候选跑区；其他跑区缺轨迹不影响本次可跑。
+                candidates = [a for a in areas
+                              if _multi_track_files(item["school_code"], str(a.get("raName") or "").strip())]
+                if not candidates:
+                    raise AppError("该账号所有跑区都没有轨迹文件")
+                checked_areas = candidates
+                item["ra_name"] = " / ".join(str(a.get("raName") or "") for a in candidates)
+                item["track_count"] = max(len(_multi_track_files(item["school_code"], str(a.get("raName") or "").strip())) for a in candidates)
+                # 候选里需要刷脸的跑区，才要求人脸
+                needs_face = any(str(a.get("runFaceStatus") or "") == "Y" for a in candidates)
+                if needs_face and face_count <= 0:
+                    raise AppError("可跑候选跑区需要刷脸，但账号没有可用的人脸照片")
+            else:
+                area = _pick_multi_area(areas, wanted_area, "single")
+                name = str(area.get("raName") or "").strip()
+                files = _multi_track_files(item["school_code"], name)
+                item["ra_name"] = name
+                item["track_count"] = len(files)
+                if not files:
+                    raise AppError(f"跑区没有轨迹文件：{name}")
+                if str(area.get("runFaceStatus") or "") == "Y" and face_count <= 0:
+                    raise AppError("跑区需要刷脸，但账号没有可用的人脸照片")
+            item["ok"] = True
+        except Exception as e:  # noqa: BLE001 - 单账号失败不影响其他账号
+            item["ok"] = False
+            item["error"] = getattr(e, "detail", None) or str(e)
+        items.append(item)
+    return {"items": items, "total": len(items), "ok": sum(1 for x in items if x["ok"])}
 
 
 async def api_multi_run(req: MultiRunRequest):
     """主页「开始跑步」：一次拉起多个已勾选账号，账号之间按随机错峰区间错开。
 
     - 每个账号用自己的 token / 设备身份 / 跑区，不依赖当前界面单例；
-    - 优先匹配当前选中的跑区名，没有就退回该账号自己的第一个跑区；
+    - 单跑区严格匹配，没有就报错；随机跑区只抽有轨迹的跑区；
     - 某个账号失败只记录该条错误，不影响其他账号；
     - 慢速返回各自 task_id，由界面轮询；快速并发跑完后返回结果。
     """
@@ -762,6 +868,8 @@ async def api_multi_run(req: MultiRunRequest):
         raise AppError("没有勾选要一起跑的账号")
     if len(ids) > 20:
         raise AppError("一次最多同时跑 20 个账号")
+    if not req.multi_enabled and len(ids) > 1:
+        raise AppError("多账号批量功能已关闭，请先在多账号管理里打开总开关")
 
     if req.gap_seconds is not None:
         gap = max(0.0, min(3600.0, float(req.gap_seconds)))
@@ -790,7 +898,7 @@ async def api_multi_run(req: MultiRunRequest):
             item["user"] = str(session.get("user") or "")
             item["school_code"] = str(session.get("school_code") or "")
             areas = session.get("run_areas") or []
-            area = _pick_multi_area(areas, wanted_area, area_mode)
+            area = _pick_multi_area(areas, wanted_area, area_mode, item["school_code"])
             if not area:
                 raise AppError("该账号没有可用跑区，请先切换账号刷新跑区")
             ra_name = str(area.get("raName") or wanted_area)

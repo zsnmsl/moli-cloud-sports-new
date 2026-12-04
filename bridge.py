@@ -15,9 +15,7 @@ import api
 import exporter
 import face_check
 import face_profiles
-import planner
 import services
-import silent
 import takeover
 import upstream
 from services import AppError
@@ -31,7 +29,6 @@ _VERSION_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
 _SESSION_CODE: str = ""
 _SESSION_STALE: str = ""
 
-
 def _note_school_change(cache: dict | None) -> None:
     global _SESSION_STALE
     if not isinstance(cache, dict) or not _SESSION_CODE:
@@ -40,7 +37,6 @@ def _note_school_change(cache: dict | None) -> None:
         _SESSION_STALE = f"学校 {_SESSION_CODE} 的接口地址已变更"
         services.logger.warning("[bridge] %s", _SESSION_STALE)
 
-
 def _clear_school_stale(code: str) -> None:
     global _SESSION_CODE, _SESSION_STALE
     _SESSION_CODE = code or ""
@@ -48,7 +44,6 @@ def _clear_school_stale(code: str) -> None:
 
 _LOOP = asyncio.new_event_loop()
 _READY = threading.Event()
-
 
 def _loop_worker() -> None:
     async def _serve() -> None:
@@ -68,9 +63,7 @@ def _loop_worker() -> None:
     except Exception:
         _READY.set()
 
-
 threading.Thread(target=_loop_worker, daemon=True, name="moli-loop").start()
-
 
 def _read_tail(path: Path, lines: int, max_bytes: int = 512 * 1024) -> list[str]:
     """按字节从文件尾往前读，日志涨到几十 MB 也不整文件载入。"""
@@ -85,13 +78,9 @@ def _read_tail(path: Path, lines: int, max_bytes: int = 512 * 1024) -> list[str]
         rows = rows[1:]      # 首个可能是被切断的半行
     return rows[-lines:]
 
-
 class Bridge:
     def __init__(self) -> None:
         _READY.wait(timeout=30)
-        # 自动跑步计划：把那套事件循环交给它，再起后台看表线程
-        planner.attach(_LOOP)
-        planner.start()
 
     @staticmethod
     def _payload(payload) -> dict:
@@ -134,7 +123,6 @@ class Bridge:
         if not _LOOP.is_running():
             raise AppError("本地服务循环未运行，请重启应用")
         return asyncio.run_coroutine_threadsafe(coro, _LOOP).result(timeout)
-
 
     def status(self, payload=None):
         d = self._call(api.status())
@@ -191,7 +179,6 @@ class Bridge:
         except Exception as e:  # noqa: BLE001 - 写盘失败之类
             return self._err(f"保存失败：{e}")
 
-
     def login(self, payload=None):
         p = self._payload(payload)
         try:
@@ -202,8 +189,6 @@ class Bridge:
         if isinstance(d, dict) and d.get("token"):
             accounts.remember_session(d, req.password if req.remember else None)
             _clear_school_stale(str(d.get("school_code") or req.school_code))
-            # 自动跑步计划要靠这份登录态才能在后台跑
-            planner.set_session(d)
         return d
 
     def sport_info(self, payload=None):
@@ -230,6 +215,15 @@ class Bridge:
             return self._err(f"参数错误: {e}")
         return self._call(services.api_yun_run(req))
 
+    def multi_preflight(self, payload=None):
+        """批量预检：逐账号检查 token、跑区、人脸和轨迹，不发跑步请求。"""
+        p = self._payload(payload)
+        try:
+            req = services.MultiPreflightRequest(**p)
+        except Exception as e:
+            return self._err(f"参数错误: {e}")
+        return self._call(services.api_multi_preflight(req))
+
     def multi_run(self, payload=None):
         """主页「开始跑步」：一次拉起多个已勾选账号，后台按几秒错开。"""
         p = self._payload(payload)
@@ -253,17 +247,6 @@ class Bridge:
         """跑前自检：本机生成一次并按平台口径核对，不发包。"""
         body = payload if isinstance(payload, dict) else {}
         return self._call(services.api_preflight(services.PreflightRequest(**body)))
-
-    def silent_status(self, *_args):
-        return self._sync(silent.status)
-
-    def silent_set(self, payload=None):
-        """payload.enabled = true/false：开=写开机自启并立刻起静默进程，关=停进程并删自启。"""
-        enabled = bool((payload or {}).get("enabled")) if isinstance(payload, dict) else False
-        return self._sync(silent.set_enabled, enabled)
-
-    def silent_stop(self, *_args):
-        return self._sync(silent.stop)
 
     def route_health(self, *_args):
         # api_route_health 是同步函数（只扫本地轨迹文件），别丢进事件循环
@@ -314,7 +297,6 @@ class Bridge:
             if password:
                 secure = services.secure_store.save(d["user"], d["school_code"], password)
                 d["credentials"] = secure
-            planner.set_session(d)
             _clear_school_stale(d["school_code"])
             return d
         except (ValueError, OSError) as e:
@@ -328,9 +310,7 @@ class Bridge:
             key = str(p.get("id") or p.get("user") or "")
             old = accounts.get_session(key)
             result = accounts.remove(key)
-            current = planner.get_session() or {}
             if current.get("user") == old.get("user") and current.get("school_code") == old.get("school_code"):
-                planner.clear_session()
                 services.secure_store.clear()
                 result["logged_out"] = True
             return result
@@ -353,7 +333,7 @@ class Bridge:
             return self._err(str(e))
 
     def account_sync_save(self, payload=None):
-        """保存多账号同步跑的勾选集合，自动计划也读这一份。"""
+        """保存多账号同步跑的勾选集合。"""
         p = self._payload(payload)
         ids = p.get("ids")
         if not isinstance(ids, list):
@@ -405,33 +385,12 @@ class Bridge:
         except ValueError as e:
             return self._err(str(e))
 
-    # ── 自动跑步计划（planner.py） ──
-    def plan_status(self, payload=None):
-        return planner.status()
-
     def credentials_status(self, payload=None):
         """本机保存的登录凭据状态（DPAPI 加密，只给自动重登用）。"""
         return self._call(services.api_credentials_status())
 
     def credentials_clear(self, payload=None):
         return self._call(services.api_credentials_clear())
-
-    def plan_save(self, payload=None):
-        p = self._payload(payload)
-        try:
-            return planner.configure(p)
-        except Exception as e:  # noqa: BLE001 - 配置校验失败不该断界面
-            return self._err(f"保存计划失败: {e}")
-
-    def plan_run_now(self, payload=None):
-        return planner.run_now()
-
-    def plan_reset(self, payload=None):
-        return planner.reset_state()
-
-    def plan_forget(self, payload=None):
-        """退出登录时一并抹掉计划里的登录态。"""
-        return planner.clear_session()
 
     # ── 记录导出（exporter.py） ──
     def export_records(self, payload=None):
@@ -530,9 +489,6 @@ class Bridge:
         d = self._call(api.resume(code, p.get("run_areas") or []))
         if isinstance(d, dict) and not d.get("__error"):
             _clear_school_stale(str(d.get("school_code") or code))
-            # 界面本机缓存的那份会话也带 token，一并交给计划（重开客户端后仍能按时跑）
-            if p.get("token"):
-                planner.set_session(p)
         return d
 
     def track_query(self, payload=None):
@@ -551,7 +507,6 @@ class Bridge:
         p = self._payload(payload)
         code = str(p.get("school_code") or "").strip()
         if not code:
-            sess = planner.get_session() or {}
             code = str(sess.get("school_code") or "")
         # 文件里/日志里的 token 都要先过一遍只读校验，才不会被"过时的会话"骗过去
         takeover.set_verifier(

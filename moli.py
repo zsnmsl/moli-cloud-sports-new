@@ -137,10 +137,6 @@ class Api(QObject):
 
 
 def main() -> None:
-    # --silent：静默模式（后台跑计划任务，不显示窗口、不加载界面）
-    if "--silent" in sys.argv or "--headless" in sys.argv:
-        import silent
-        raise SystemExit(silent.run_headless())
 
     app = QApplication(sys.argv)
     app.setApplicationName("茉莉运动")
