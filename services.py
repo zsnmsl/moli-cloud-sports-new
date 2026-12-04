@@ -58,6 +58,56 @@ def _run_key(school_code: str, user: str) -> str:
     return f"{str(school_code or '').strip()}:{str(user or '').strip()}"
 
 
+def _narrow_account_range(
+    pair: Tuple[float, float], user: str, school_code: str, label: str,
+    *, min_width: float, width_frac: float, digits: int,
+    slot: int = -1, total: int = 0,
+) -> Tuple[float, float]:
+    """把一个公共区间按账号收窄成小区间。
+
+    多账号同时跑时，所有人都从同一个大区间随机，仍可能撞出相同配速/步频/步幅；
+    这里用 学校:学号 的哈希在区间内选一个稳定的小窗口，窗口仍落在用户设置的原区间内，
+    账号之间窗口不同，轨迹生成再用这个窗口取具体值，上报的步频/步幅/配速就和轨迹一致。
+    多账号调用时还会按账号序号把窗口排开，保证同批账号不会挤在同一小段里。
+    """
+    low, high = sorted((float(pair[0]), float(pair[1])))
+    span = high - low
+    if span <= 0 or span <= min_width:
+        return (low, high)
+    if total > 0 and 0 <= slot < total:
+        q = (slot + 0.5) / total
+        center = low + span * (0.15 + 0.7 * q)
+        width = min(span, max(span * 0.7 / total * 0.5, 1e-6))
+    else:
+        digest = hashlib.blake2s(
+            f"{school_code}:{user}:{label}:moli-account-metrics".encode("utf-8"),
+            digest_size=8,
+        ).digest()
+        q = int.from_bytes(digest[:4], "big") / 0xFFFFFFFF
+        center = low + span * (0.25 + 0.5 * q)
+        width = min(span, max(min_width, span * width_frac))
+    start = max(low, center - width / 2.0)
+    end = min(high, start + width)
+    if end - start < width:
+        start = max(low, end - width)
+    return (round(start, digits), round(end, digits))
+
+
+def _account_metric_ranges(
+    pace: Tuple[float, float], cadence: Tuple[float, float], stride: Tuple[float, float],
+    user: str, school_code: str, slot: int = -1, total: int = 0,
+) -> Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]:
+    """多账号各自的跑姿小区间；三项都留在用户设置的区间内。"""
+    return (
+        _narrow_account_range(pace, user, school_code, "pace",
+                              min_width=0.08, width_frac=0.12, digits=3, slot=slot, total=total),
+        _narrow_account_range(cadence, user, school_code, "cadence",
+                              min_width=3.0, width_frac=0.10, digits=1, slot=slot, total=total),
+        _narrow_account_range(stride, user, school_code, "stride",
+                              min_width=0.02, width_frac=0.10, digits=3, slot=slot, total=total),
+    )
+
+
 
 
 _school_cache: dict[str, dict] = {}
@@ -363,6 +413,10 @@ class YunRunRequest(BaseModel):
     fast: Optional[bool] = None
     ra_name: str
     face_base64: Optional[str] = None
+    face_profile: Optional[str] = None  # 账号绑定的人脸方案；空 = 用全局当前方案
+    vary_metrics: bool = False          # 多账号同步跑：按账号收窄跑姿区间
+    metric_slot: int = -1               # 多账号批次中的序号，用于把跑姿窗口排开
+    metric_total: int = 0
 
 
 class MultiRunRequest(BaseModel):
@@ -377,7 +431,10 @@ class MultiRunRequest(BaseModel):
     cadence_range_spm: Optional[Tuple[float, float]] = None
     stride_range_m: Optional[Tuple[float, float]] = None
     style: Optional[dict] = None
-    gap_seconds: float = 3.0
+    gap_min_seconds: float = 10.0
+    gap_max_seconds: float = 30.0
+    gap_seconds: Optional[float] = None   # 兼容旧调用：给了就按固定值，否则在区间内随机
+    vary_metrics: bool = True
 
 
 class HaveYdInfoRequest(BaseModel):
@@ -598,6 +655,22 @@ async def api_yun_run(req: YunRunRequest):
     if "stride_range" not in kwargs:
         kwargs["stride_range"] = _pair(options["stride_range_m"])
 
+    if req.vary_metrics:
+        pace_rng, cadence_rng, stride_rng = _account_metric_ranges(
+            kwargs["pace_range_min_per_km"],
+            kwargs["cadence_range_spm"],
+            kwargs["stride_range"],
+            req.user, req.school_code,
+            slot=req.metric_slot, total=req.metric_total,
+        )
+        kwargs["pace_range_min_per_km"] = pace_rng
+        kwargs["cadence_range_spm"] = cadence_rng
+        kwargs["stride_range"] = stride_rng
+        logger.info(
+            "[/yun_run] 多账号跑姿收窄 user=%s 配速=%s 步频=%s 步幅=%s",
+            req.user, pace_rng, cadence_rng, stride_rng,
+        )
+
     if req.fast is not None:
         kwargs["fast"] = req.fast
     run_key = _run_key(req.school_code, req.user)
@@ -607,6 +680,13 @@ async def api_yun_run(req: YunRunRequest):
     if req.face_base64:
         face_image_path = _resolve_face_file(req.user, None, req.face_base64, None, persist=False)
         kwargs["face_image_path"] = face_image_path
+    elif req.face_profile:
+        pool = face_profiles.paths_for(req.face_profile)
+        if not pool:
+            raise AppError(f"账号绑定的人脸方案「{req.face_profile}」没有可用照片")
+        kwargs["face_image_paths"] = pool
+        logger.info("[/yun_run] 使用账号绑定人脸方案 user=%s profile=%s 照片=%d",
+                    req.user, req.face_profile, len(pool))
     else:
         pool = face_profiles.active_paths()
         if pool:
@@ -644,7 +724,7 @@ async def api_yun_run(req: YunRunRequest):
 
 
 async def api_multi_run(req: MultiRunRequest):
-    """主页「开始跑步」：一次拉起多个已勾选账号，账号之间按 gap_seconds 错开。
+    """主页「开始跑步」：一次拉起多个已勾选账号，账号之间按随机错峰区间错开。
 
     - 每个账号用自己的 token / 设备身份 / 跑区，不依赖当前界面单例；
     - 优先匹配当前选中的跑区名，没有就退回该账号自己的第一个跑区；
@@ -663,11 +743,20 @@ async def api_multi_run(req: MultiRunRequest):
     if len(ids) > 20:
         raise AppError("一次最多同时跑 20 个账号")
 
-    gap = max(1.0, min(10.0, float(req.gap_seconds or 3.0)))
+    if req.gap_seconds is not None:
+        gap = max(10.0, min(30.0, float(req.gap_seconds)))
+        gap_min = gap_max = float(round(gap))
+    else:
+        gap_min, gap_max = sorted((
+            max(10.0, min(30.0, float(req.gap_min_seconds or 10))),
+            max(10.0, min(30.0, float(req.gap_max_seconds or 30))),
+        ))
+        gap = float(random.randint(int(round(gap_min)), int(round(gap_max))))
+    logger.info("[multi_run] 本次错峰=%.0fs（区间 %.0f~%.0fs）", gap, gap_min, gap_max)
     wanted_area = (req.ra_name or "").strip()
     items: list[dict] = []
 
-    for account_id in ids:
+    for idx, account_id in enumerate(ids):
         item = {
             "id": account_id, "user": "", "school_code": "", "ra_name": "",
             "ok": False, "task_id": None, "result": None, "error": "",
@@ -703,6 +792,10 @@ async def api_multi_run(req: MultiRunRequest):
                 cadence_range_spm=req.cadence_range_spm,
                 stride_range_m=req.stride_range_m,
                 style=req.style,
+                face_profile=str(session.get("face_profile") or ""),
+                vary_metrics=bool(req.vary_metrics),
+                metric_slot=idx,
+                metric_total=len(ids),
             )
         except Exception as e:  # noqa: BLE001 - 单账号失败不拖累整组
             item["error"] = getattr(e, "detail", None) or str(e)
@@ -759,6 +852,8 @@ async def api_multi_run(req: MultiRunRequest):
         "ok": any(it["ok"] for it in items),
         "fast": bool(req.fast),
         "gap_seconds": gap,
+        "gap_min_seconds": gap_min,
+        "gap_max_seconds": gap_max,
         "items": items,
     }
 
@@ -987,6 +1082,8 @@ DEFAULT_RUN_OPTIONS: dict = {
     "pace_range_min_per_km": [6.8, 8.2],     # 配速区间 min/km
     "cadence_range_spm": [132.0, 150.0],     # 步频区间 spm
     "stride_range_m": [0.92, 1.02],          # 步幅区间 米（与 track_gen 默认一致）
+    "multi_gap_min_seconds": 10,             # 多账号同步跑错峰区间（10~30 秒）
+    "multi_gap_max_seconds": 30,
     "style": dict(FACTORY_STYLE),
 }
 
@@ -1044,6 +1141,18 @@ def _normalize_run_options(raw) -> dict:
         style = normalize_style(merged_style)
     except (TypeError, ValueError) as e:
         raise AppError(f"拟真参数不合法：{e}")
+    try:
+        multi_gap_min = int(float(str(raw.get("multi_gap_min_seconds", 10)).strip()))
+    except (TypeError, ValueError):
+        multi_gap_min = 10
+    try:
+        multi_gap_max = int(float(str(raw.get("multi_gap_max_seconds", 30)).strip()))
+    except (TypeError, ValueError):
+        multi_gap_max = 30
+    multi_gap_min = max(10, min(30, multi_gap_min))
+    multi_gap_max = max(10, min(30, multi_gap_max))
+    if multi_gap_min > multi_gap_max:
+        multi_gap_min, multi_gap_max = multi_gap_max, multi_gap_min
     return {
         "pace_range_min_per_km": _clamp_pair("pace_range_min_per_km", raw.get("pace_range_min_per_km"),
                                             DEFAULT_RUN_OPTIONS["pace_range_min_per_km"]),
@@ -1051,6 +1160,8 @@ def _normalize_run_options(raw) -> dict:
                                          DEFAULT_RUN_OPTIONS["cadence_range_spm"]),
         "stride_range_m": _clamp_pair("stride_range_m", raw.get("stride_range_m"),
                                       DEFAULT_RUN_OPTIONS["stride_range_m"]),
+        "multi_gap_min_seconds": multi_gap_min,
+        "multi_gap_max_seconds": multi_gap_max,
         "style": style,
     }
 
@@ -1157,9 +1268,10 @@ def save_run_options(raw) -> dict:
     options = _normalize_run_options(raw)
     _write_run_options(options)
     logger.info(
-        "[run_options] 已保存 配速=%s 步频=%s 步幅=%s 风格=%s",
+        "[run_options] 已保存 配速=%s 步频=%s 步幅=%s 多账号错峰=%s~%ss 风格=%s",
         options["pace_range_min_per_km"], options["cadence_range_spm"],
-        options["stride_range_m"], options["style"],
+        options["stride_range_m"], options["multi_gap_min_seconds"],
+        options["multi_gap_max_seconds"], options["style"],
     )
     return options
 

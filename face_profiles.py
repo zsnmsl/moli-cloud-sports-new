@@ -170,11 +170,20 @@ def remove_photo(profile: Any, photo: Any) -> dict[str, Any]:
         return data
 
 
+def paths_for(profile: Any) -> list[str]:
+    """指定方案里真实存在的照片；方案不存在或没照片就返回空。"""
+    name = str(profile or "").strip()
+    if not name:
+        return []
+    data = status()
+    row = next((row for row in data["profiles"] if row["name"] == name), None)
+    if row is None:
+        return []
+    return [str(ROOT / "data" / "faces" / photo)
+            for photo in row["photos"] if (ROOT / "data" / "faces" / photo).is_file()]
+
+
 def active_paths() -> list[str]:
     """只返回当前方案且真实存在的照片；空方案不会误用其他照片。"""
     data = status()
-    if not data["active"]:
-        return []
-    row = next(row for row in data["profiles"] if row["name"] == data["active"])
-    return [str(ROOT / "data" / "faces" / photo)
-            for photo in row["photos"] if (ROOT / "data" / "faces" / photo).is_file()]
+    return paths_for(data["active"])

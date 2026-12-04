@@ -88,6 +88,8 @@ DEFAULT: dict[str, Any] = {
     "catchup_count": 1,        # catchup 模式总共补几次
     "target_count": 0,         # quota 模式的目标次数；0 = 读平台
     "auto_relogin": False,     # 登录态失效时用本机保存的凭据自动重登
+    "multi_gap_min_seconds": 10,   # 多账号自动计划错峰区间（10~30 秒）
+    "multi_gap_max_seconds": 30,
     "session": None,           # 登录态快照（含 token，只存本机）
     "state": {},
 }
@@ -251,6 +253,12 @@ def _normalize(raw: Any) -> dict[str, Any]:
     plan["catchup_count"] = _clamp(raw.get("catchup_count"), 1, 60, DEFAULT["catchup_count"])
     plan["target_count"] = _clamp(raw.get("target_count"), 0, 300, 0)
     plan["auto_relogin"] = bool(raw.get("auto_relogin", DEFAULT["auto_relogin"]))
+    gap_min = _clamp(raw.get("multi_gap_min_seconds"), 10, 30, DEFAULT["multi_gap_min_seconds"])
+    gap_max = _clamp(raw.get("multi_gap_max_seconds"), 10, 30, DEFAULT["multi_gap_max_seconds"])
+    if gap_min > gap_max:
+        gap_min, gap_max = gap_max, gap_min
+    plan["multi_gap_min_seconds"] = gap_min
+    plan["multi_gap_max_seconds"] = gap_max
     plan["session"] = _clean_session(raw.get("session"))
     plan["state"] = _clean_state(raw.get("state"))
     return plan
@@ -310,6 +318,7 @@ CONFIG_KEYS = (
     "max_per_day", "min_gap_minutes", "jitter_minutes",
     "jitter_min_minutes", "jitter_max_minutes",
     "catchup_count", "target_count", "auto_relogin",
+    "multi_gap_min_seconds", "multi_gap_max_seconds",
 )
 
 
@@ -424,6 +433,9 @@ def status() -> dict[str, Any]:
             "catchup_count": plan["catchup_count"],
             "target_count": plan["target_count"],
             "auto_relogin": bool(plan.get("auto_relogin")),
+            "multi_gap_min_seconds": plan["multi_gap_min_seconds"],
+            "multi_gap_max_seconds": plan["multi_gap_max_seconds"],
+            "selected_accounts": len(accounts.selected_ids()),
             "relogin_error": str(st.get("relogin_error") or ""),
             "last_relogin_at": str(st.get("last_relogin_at") or ""),
             "today_count": _to_int(day.get("count")),
@@ -493,6 +505,8 @@ def run_now(payload: Any = None) -> dict[str, Any]:
         plan = _load()
         if not (plan["session"] or {}).get("token"):
             return {"ok": False, "message": "本机没有登录态，请先在界面登录一次"}
+        if not accounts.selected_ids():
+            return {"ok": False, "message": "还没有勾选账号，请先在「设置 → 多账号管理」勾选"}
         if _busy["running"]:
             return {"ok": False, "message": f"正在跑：{_busy['progress'] or '提交中'}"}
         plan["state"]["force"] = True
@@ -576,6 +590,14 @@ def _tick() -> None:
                                          "distance": 0,
                                          "msg": "等待登录：计划需要一份可用的登录态"}
                 _hold(plan, NO_SESSION_HOLD_MIN, "计划已开启但没有登录态，先在界面登录一次")
+            return
+        if not accounts.selected_ids():
+            last = plan["state"].get("last") or {}
+            if last.get("msg") != "等待勾选：自动计划只跑多账号管理里勾选的账号":
+                plan["state"]["last"] = {"at": _iso(), "ok": False, "mode": "",
+                                         "distance": 0,
+                                         "msg": "等待勾选：自动计划只跑多账号管理里勾选的账号"}
+                _save()
             return
     decision = _decide(plan, force)
     if decision:
@@ -828,15 +850,16 @@ def _ensure_session(plan: dict[str, Any], sess: dict[str, Any]) -> dict[str, Any
 
 
 def _execute(plan: dict[str, Any], sess: dict[str, Any], reason: str) -> None:
-    """真正跑一次：提交 → （慢速）等任务 → 记账。整个过程锁外面跑。"""
-    ra_name = plan["ra_name"] or (sess.get("run_areas") or [""])[0]
+    """真正跑一次：多账号同步启动 → （慢速）等各自任务 → 汇总记账。"""
+    ids = accounts.selected_ids()
+    ra_name = plan["ra_name"] or ""
     started = _now()
     _busy.update(running=True, since=_iso(started), reason=reason, progress="提交中…")
-    logger.info("[plan] 开始执行：%s · %s · %dm · %s",
-                reason, ra_name or "（默认跑区）", plan["distance"],
+    logger.info("[plan] 开始执行：%s · %d 个账号 · %s · %dm · %s",
+                reason, len(ids), ra_name or "（各账号默认跑区）", plan["distance"],
                 "快速" if plan["fast"] else "慢速")
 
-    ok, message = False, ""
+    results: list[tuple[str, bool, str]] = []
     try:
         sess = _ensure_session(plan, sess)
         if plan.get("state", {}).get("relogin_error") or not sess.get("token"):
@@ -844,30 +867,56 @@ def _execute(plan: dict[str, Any], sess: dict[str, Any], reason: str) -> None:
                 plan.get("state", {}).get("relogin_error")
                 or "登录态失效，请先在界面重新登录一次"
             )
-        req = services.YunRunRequest(
-            user=sess.get("user", ""),
-            school_code=sess.get("school_code", ""),
-            uuid=sess.get("uuid", ""),
-            device_name=sess.get("device_name", ""),
-            token=sess.get("token", ""),
+        if not ids:
+            raise AppError("自动计划没有勾选账号")
+        req = services.MultiRunRequest(
+            ids=ids,
             target_distance=plan["distance"],
-            ra_name=ra_name or "",
+            ra_name=ra_name,
             fast=bool(plan["fast"]),
-            face_base64=None,
+            gap_min_seconds=plan["multi_gap_min_seconds"],
+            gap_max_seconds=plan["multi_gap_max_seconds"],
         )
-        result = _call(services.api_yun_run(req), timeout=SUBMIT_TIMEOUT_S)
-        if isinstance(result, dict) and result.get("task_id"):
-            ok, message = _wait_task(result["task_id"])
-        else:
-            payload = (result or {}).get("result") if isinstance(result, dict) else None
-            ok = not (isinstance(payload, dict) and payload.get("qualified") is False)
-            message = _describe(payload)
+        _busy["progress"] = f"同步启动 {len(ids)} 个账号…"
+        result = _call(services.api_multi_run(req), timeout=SUBMIT_TIMEOUT_S)
+        items = (result or {}).get("items") if isinstance(result, dict) else []
+        if isinstance(result, dict) and result.get("gap_seconds") is not None:
+            logger.info("[plan] 本次随机错峰 %.0f 秒（设置 %.0f~%.0f 秒）",
+                        result["gap_seconds"], plan["multi_gap_min_seconds"],
+                        plan["multi_gap_max_seconds"])
+        if not isinstance(items, list) or not items:
+            raise AppError("后台没有返回任何账号结果")
+        for item in items:
+            user = str(item.get("user") or item.get("id") or "账号")
+            if not item.get("ok"):
+                results.append((user, False, str(item.get("error") or "启动失败")))
+                continue
+            if plan["fast"]:
+                payload = item.get("result")
+                ok = not (isinstance(payload, dict) and payload.get("qualified") is False)
+                results.append((user, ok, _describe(payload)))
+            else:
+                task_id = str(item.get("task_id") or "")
+                if not task_id:
+                    results.append((user, False, "没有返回任务号"))
+                    continue
+                _busy["progress"] = f"{user} 等待任务完成…"
+                ok, msg = _wait_task(task_id)
+                results.append((user, ok, msg))
     except AppError as e:
-        ok, message = False, e.detail
+        results.append(("计划", False, e.detail))
     except Exception as e:  # noqa: BLE001 - requests 异常、超时都归一
-        ok, message = False, f"{type(e).__name__}: {e}"
+        results.append(("计划", False, f"{type(e).__name__}: {e}"))
     finally:
         _busy.update(running=False, progress="")
+
+    ok_count = sum(1 for _, ok, _ in results if ok)
+    fail_count = len(results) - ok_count
+    ok = ok_count > 0
+    message = f"{ok_count}/{len(results)} 个账号成功" if results else "没有执行任何账号"
+    if fail_count:
+        details = "；".join(f"{user}：{msg}" for user, good, msg in results if not good)
+        message += f"；失败 {fail_count} 个：{details[:300]}"
 
     with _lock:
         plan = _load()
@@ -876,12 +925,10 @@ def _execute(plan: dict[str, Any], sess: dict[str, Any], reason: str) -> None:
         day["count"] = _to_int(day.get("count")) + 1
         day["last_at"] = _iso(_now())
         st = plan["state"]
-        if ok:
-            st["total_ok"] = _to_int(st.get("total_ok")) + 1
-            if plan["mode"] == "catchup":
-                st["catchup_done"] = _to_int(st.get("catchup_done")) + 1
-        else:
-            st["total_fail"] = _to_int(st.get("total_fail")) + 1
+        st["total_ok"] = _to_int(st.get("total_ok")) + ok_count
+        st["total_fail"] = _to_int(st.get("total_fail")) + fail_count
+        if ok and fail_count == 0 and plan["mode"] == "catchup":
+            st["catchup_done"] = _to_int(st.get("catchup_done")) + 1
         st["last"] = {"at": _iso(), "ok": ok, "msg": message,
                       "mode": plan["mode"], "distance": plan["distance"]}
         if ok:
@@ -893,8 +940,8 @@ def _execute(plan: dict[str, Any], sess: dict[str, Any], reason: str) -> None:
             logger.info("[plan] 补跑完成，计划自动关闭")
         _save()
 
-    logger.info("[plan] 本次结束 ok=%s 用时=%.1fs 结果=%s",
-                ok, (_now() - started).total_seconds(), message)
+    logger.info("[plan] 本次结束 ok=%s 账号成功=%d/%d 用时=%.1fs 结果=%s",
+                ok, ok_count, len(results), (_now() - started).total_seconds(), message)
 
 
 def _wait_task(task_id: str) -> tuple[bool, str]:

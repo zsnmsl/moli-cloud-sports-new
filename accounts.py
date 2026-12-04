@@ -71,6 +71,8 @@ class Store:
             "device_name": str(row.get("device_name") or ""),
             "uuid": str(row.get("uuid") or ""),
             "has_password": bool(row.get("password_protected")),
+            "face_profile": str(row.get("face_profile") or ""),
+            "sync_selected": bool(row.get("sync_selected")),
             "updated_at": str(row.get("updated_at") or ""),
         }
 
@@ -102,6 +104,8 @@ class Store:
             "token_protected": _secret(session.get("token")),
             "password_protected": _secret(password),
             "run_areas": session.get("run_areas") if isinstance(session.get("run_areas"), list) else [],
+            "face_profile": "",
+            "sync_selected": False,
             "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         for key in _PROFILE_KEYS:
@@ -117,6 +121,9 @@ class Store:
             if old is not None:
                 if password is None:
                     row["password_protected"] = old.get("password_protected") or ""
+                # 登录/切换只刷新会话，不覆盖账号级的绑定与勾选
+                row["face_profile"] = str(old.get("face_profile") or "")
+                row["sync_selected"] = bool(old.get("sync_selected"))
                 rows[rows.index(old)] = row
             else:
                 rows.append(row)
@@ -139,6 +146,7 @@ class Store:
             "device_name": row.get("device_name") or "",
             "token": token,
             "run_areas": row.get("run_areas") or [],
+            "face_profile": str(row.get("face_profile") or ""),
         }
         for key_name in _PROFILE_KEYS:
             session[key_name] = row.get(key_name) or ""
@@ -166,6 +174,56 @@ class Store:
         return {"user": str(matches[0].get("user") or ""),
                 "school_code": str(matches[0].get("school_code") or ""),
                 "password": password}
+
+    def set_face_profile(self, key: str, profile: str) -> dict[str, Any]:
+        """给账号绑定一个人脸方案；空字符串表示解绑。"""
+        with self._lock:
+            rows = self._read()
+            row = self._find(rows, key)
+            row["face_profile"] = str(profile or "").strip()
+            self._write(rows)
+            return {"ok": True, "id": row["id"], "face_profile": row["face_profile"]}
+
+    def rename_face_profile(self, old: str, new: str) -> int:
+        """人脸方案改名后同步账号绑定，返回改动数量。"""
+        old, new = str(old or ""), str(new or "")
+        changed = 0
+        with self._lock:
+            rows = self._read()
+            for row in rows:
+                if str(row.get("face_profile") or "") == old:
+                    row["face_profile"] = new
+                    changed += 1
+            if changed:
+                self._write(rows)
+        return changed
+
+    def clear_face_profile(self, name: str) -> int:
+        """方案删除后清掉账号上的悬空绑定。"""
+        name = str(name or "")
+        changed = 0
+        with self._lock:
+            rows = self._read()
+            for row in rows:
+                if str(row.get("face_profile") or "") == name:
+                    row["face_profile"] = ""
+                    changed += 1
+            if changed:
+                self._write(rows)
+        return changed
+
+    def selected_ids(self) -> list[str]:
+        with self._lock:
+            return [str(row.get("id")) for row in self._read() if row.get("sync_selected")]
+
+    def set_selected(self, ids: list[str]) -> list[str]:
+        wanted = {str(x) for x in (ids or []) if str(x)}
+        with self._lock:
+            rows = self._read()
+            for row in rows:
+                row["sync_selected"] = str(row.get("id")) in wanted
+            self._write(rows)
+        return [str(row.get("id")) for row in rows if row.get("sync_selected")]
 
     def remove(self, key: str) -> dict[str, Any]:
         with self._lock:
@@ -201,3 +259,23 @@ def credentials(user: str, school_code: str = "") -> dict[str, Any] | None:
 
 def remove(key: str) -> dict[str, Any]:
     return _default.remove(key)
+
+
+def set_face_profile(key: str, profile: str) -> dict[str, Any]:
+    return _default.set_face_profile(key, profile)
+
+
+def rename_face_profile(old: str, new: str) -> int:
+    return _default.rename_face_profile(old, new)
+
+
+def clear_face_profile(name: str) -> int:
+    return _default.clear_face_profile(name)
+
+
+def selected_ids() -> list[str]:
+    return _default.selected_ids()
+
+
+def set_selected(ids: list[str]) -> list[str]:
+    return _default.set_selected(ids)

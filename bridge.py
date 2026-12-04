@@ -337,6 +337,33 @@ class Bridge:
         except ValueError as e:
             return self._err(str(e))
 
+    def account_face_bind(self, payload=None):
+        """账号绑定人脸方案；profile 为空表示解绑。"""
+        p = self._payload(payload)
+        key = str(p.get("id") or p.get("user") or "")
+        profile = str(p.get("profile") or "").strip()
+        try:
+            if profile:
+                names = {str(row.get("name") or "") for row in face_profiles.status().get("profiles", [])}
+                if profile not in names:
+                    raise ValueError("人脸方案不存在")
+            accounts.set_face_profile(key, profile)
+            return {"ok": True, "accounts": accounts.list_accounts()}
+        except (ValueError, OSError) as e:
+            return self._err(str(e))
+
+    def account_sync_save(self, payload=None):
+        """保存多账号同步跑的勾选集合，自动计划也读这一份。"""
+        p = self._payload(payload)
+        ids = p.get("ids")
+        if not isinstance(ids, list):
+            return self._err("ids 必须是数组")
+        try:
+            selected = accounts.set_selected([str(x) for x in ids if str(x)])
+            return {"ok": True, "selected": selected, "accounts": accounts.list_accounts()}
+        except (OSError, ValueError) as e:
+            return self._err(str(e))
+
     # ── 全局人脸方案：切换账号不重置，方案名可自定义 ──
     def face_profiles_status(self, payload=None):
         return face_profiles.status()
@@ -356,14 +383,19 @@ class Bridge:
     def face_profile_rename(self, payload=None):
         p = self._payload(payload)
         try:
-            return face_profiles.rename_profile(p.get("old"), p.get("new"))
-        except ValueError as e:
+            data = face_profiles.rename_profile(p.get("old"), p.get("new"))
+            accounts.rename_face_profile(str(p.get("old") or ""), str(p.get("new") or ""))
+            return data
+        except (ValueError, OSError) as e:
             return self._err(str(e))
 
     def face_profile_delete(self, payload=None):
+        name = self._payload(payload).get("name")
         try:
-            return face_profiles.remove_profile(self._payload(payload).get("name"))
-        except ValueError as e:
+            data = face_profiles.remove_profile(name)
+            accounts.clear_face_profile(str(name or ""))
+            return data
+        except (ValueError, OSError) as e:
             return self._err(str(e))
 
     def face_profile_photo_remove(self, payload=None):
