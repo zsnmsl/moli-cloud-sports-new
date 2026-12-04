@@ -2144,7 +2144,13 @@ function areaChanged(){
   $('kv-target').textContent=min+'~'+max+' km';
   $('in-dist').placeholder='建议 '+(min*1000|0)+'~'+(max*1000|0)+' 米';
 }
-$('sel-area').addEventListener('change',()=>{areaChanged();loadStats();});
+function syncBatchAreaFromHome(){
+  const sel=$('multi-area-mode');if(!sel)return;
+  if(sel.value==='__random__')return;  // 用户明确选随机跑区时不要被主页跑区覆盖
+  const idx=String(Number(($('sel-area')&&$('sel-area').value)||0));
+  if([...sel.options].some(o=>o.value===idx))sel.value=idx;
+}
+$('sel-area').addEventListener('change',()=>{areaChanged();syncBatchAreaFromHome();loadStats();});
 
 $('btn-yunrun').addEventListener('click',async()=>{
   if(!session)return;
