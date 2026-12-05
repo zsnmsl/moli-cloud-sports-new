@@ -461,6 +461,7 @@ class TrackUploadRequest(BaseModel):
     track_label: str = ""
     # 兼容 sdk/CLI 的旧行为：默认覆盖基础轨迹；界面新增轨迹时显式传 False
     overwrite: bool = True
+    overwrite_file: str = ""  # 指定要覆盖的已有轨迹文件名；空则兼容旧行为覆盖第一条
 
 
 class PreflightRequest(BaseModel):
@@ -1455,8 +1456,20 @@ async def api_track_upload(req: TrackUploadRequest):
         existing = []
 
     if req.overwrite and existing:
-        # 覆盖该跑区第一条（旧版基础轨迹），文件名保持不变
-        target = Path(existing[0])
+        # 界面明确指定当前轨迹时，只覆盖当前选中的这一条；空则保留旧行为覆盖第一条。
+        target = None
+        if req.overwrite_file:
+            safe_name = str(req.overwrite_file).strip()
+            if not safe_name or safe_name in (".", "..") or any(c in safe_name for c in ("/", "\\")):
+                raise AppError("要覆盖的轨迹文件名不合法")
+            for path in existing:
+                if Path(path).stem == safe_name:
+                    target = Path(path)
+                    break
+            if target is None:
+                raise AppError("要覆盖的当前轨迹不存在，请重新选择轨迹")
+        else:
+            target = Path(existing[0])
     else:
         base = tracks_dir / f"{ra_name}.json"
         if not base.exists():

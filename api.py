@@ -58,6 +58,7 @@ class ValidateRequest(BaseModel):
 class UploadRequest(ValidateRequest):
     name: str = Field(min_length=1, max_length=80)
     overwrite: bool = False
+    overwrite_file: str = ""  # 界面明确要覆盖的已有轨迹文件名（不带 .json）
 
 
 def current_session() -> dict[str, Any]:
@@ -194,6 +195,7 @@ async def upload(request: UploadRequest) -> dict[str, Any]:
         track=[[point["lng"], point["lat"]] for point in checked["points"]],
         track_label=request.name,
         overwrite=request.overwrite,
+        overwrite_file=request.overwrite_file,
     ))
     return {"name": request.name, "distance_m": checked["distance_m"], "message": data}
 
