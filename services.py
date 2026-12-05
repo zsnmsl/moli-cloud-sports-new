@@ -413,6 +413,7 @@ class YunRunRequest(BaseModel):
     vary_metrics: bool = False          # 多账号同步跑：按账号收窄跑姿区间
     metric_slot: int = -1               # 多账号批次中的序号，用于把跑姿窗口排开
     metric_total: int = 0
+    start_delay_s: float = 0.0          # 慢速任务延迟启动，用于多账号错峰
 
 
 class MultiRunRequest(BaseModel):
@@ -571,8 +572,11 @@ async def resolve_school_url(school_code: str) -> str:
     return school_info["schoolUrl"]
 
 
-async def _do_yun_run(task_id: str, user: str, kwargs: dict):
+async def _do_yun_run(task_id: str, user: str, kwargs: dict, start_delay_s: float = 0.0):
     """后台任务：执行一次跑步提交，全程 await。"""
+    if start_delay_s > 0:
+        logger.info("[_do_yun_run] task_id=%s 延迟 %.0f 秒启动", task_id, start_delay_s)
+        await asyncio.sleep(float(start_delay_s))
     logger.info(
         "[/yun_run] 慢速后台任务启动 task_id=%s 目标=%dm 人脸=%s",
         task_id, kwargs.get("target_distance"),
@@ -734,8 +738,8 @@ async def api_yun_run(req: YunRunRequest):
             "created_at": datetime.now(), "updated_at": datetime.now(),
         }
         _running_users.add(run_key)
-        asyncio.create_task(_do_yun_run(task_id, req.user, kwargs))
-        logger.info("[/yun_run] 任务已创建 task_id=%s", task_id)
+        asyncio.create_task(_do_yun_run(task_id, req.user, kwargs, req.start_delay_s))
+        logger.info("[/yun_run] 任务已创建 task_id=%s 延迟=%.0fs", task_id, req.start_delay_s)
         return {"task_id": task_id, "status": "pending"}
 
 
@@ -964,11 +968,8 @@ async def api_multi_run(req: MultiRunRequest):
         if tasks:
             await asyncio.gather(*tasks)
     elif valid:
-        started = False
-        for it in valid:
-            if started:
-                await asyncio.sleep(gap)
-            started = True
+        for delay_idx, it in enumerate(valid):
+            it["_req"].start_delay_s = float(delay_idx) * gap
             try:
                 result = await api_yun_run(it["_req"])
                 task_id = (result or {}).get("task_id") if isinstance(result, dict) else ""
@@ -977,8 +978,9 @@ async def api_multi_run(req: MultiRunRequest):
                 it["ok"] = True
                 it["task_id"] = task_id
                 logger.info(
-                    "[multi_run] %s 已启动 task=%s 跑区=%s",
+                    "[multi_run] %s 任务已创建 task=%s 跑区=%s 延迟=%.0fs",
                     it.get("user") or it["id"], task_id, it.get("ra_name"),
+                    it["_req"].start_delay_s,
                 )
             except Exception as e:  # noqa: BLE001
                 it["ok"] = False

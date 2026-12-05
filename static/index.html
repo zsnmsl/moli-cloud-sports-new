@@ -186,7 +186,7 @@ body.dark .uuid-toggle{border-color:var(--line)}
 .ring .bar{stroke:var(--jade2);fill:none;stroke-width:9;stroke-linecap:round;stroke-dasharray:326;stroke-dashoffset:326;transition:stroke-dashoffset .5s ease}
 .ring .center{position:absolute;inset:0;display:grid;place-items:center;text-align:center}
 .ring .center b{font:800 19px var(--font-ui);display:block}
-.ring .center span{font-size:10px;color:var(--muted)}
+.ring .center span{display:block;width:88px;margin-top:1px;font-size:9.5px;line-height:1.25;color:var(--muted);word-break:break-word}
 .run-info{flex:1;min-width:0}
 .run-info .kv{display:flex;justify-content:space-between;font-size:12px;padding:5px 0;border-bottom:1px dashed var(--line);color:var(--muted);gap:8px}
 .run-info .kv:last-child{border:0}
@@ -885,10 +885,10 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
               <select id="sel-area" hidden><option value="—">选择跑区</option></select>
             </div>
             <div class="row2">
-              <div class="m-field" style="margin:0"><input id="in-dist" type="number" value="4790" min="1" max="5000" step="10" placeholder="距离(米)"></div>
+              <div class="m-field" style="margin:0"><input id="in-dist" type="number" value="2000" min="1" max="5000" step="10" placeholder="距离(米)"></div>
               <div class="m-field" style="margin:0">
                 <div class="dd" data-dd="sel-speed"><button type="button" class="dd-btn"><span></span><i>▾</i></button><div class="dd-panel" hidden><div class="dd-list"></div></div></div>
-                <select id="sel-speed" hidden><option value="slow">慢速</option><option value="fast" selected>快速</option></select>
+                <select id="sel-speed" hidden><option value="slow">慢速</option><option value="fast">快速</option></select>
               </div>
             </div>
           </div>
@@ -1102,7 +1102,7 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
           <details class="app-card set-acc">
             <summary><span class="v-label">关于</span><i class="acc-chev">▾</i></summary>
             <div class="acc-body">
-            <div class="ab-top"><b>茉莉 · 云运动</b><span class="pill gold">v2.0</span></div>
+            <div class="ab-top"><b>茉莉 · 云运动</b><span class="pill gold">v2.1</span></div>
             <p class="ab-desc">校园跑步 App「云运动」的第三方桌面客户端，仅供学习交流与技术研究。账号、轨迹、照片等数据只存本机。</p>
             <button class="ab-url" id="btn-repo" type="button">github.com/zsnmsl/moli-cloud-sports-new</button>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px">
@@ -1211,7 +1211,8 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
           <div class="agree-body">
             <p>欢迎使用「茉莉 · 云运动」。继续使用前，请确认你已阅读并同意：</p>
             <ol>
-              <li>本软件仅供个人学习、研究与技术交流，禁止商用、倒卖或用于代跑作弊；使用后需在二十四小时内删除。</li>
+              <li>本软件仅供个人学习、研究与技术交流，禁止商用、倒卖或用于代跑作弊。</li>
+              <li>使用后需在24小时内自行删除本软件及生成的全部数据。</li>
               <li>软件会在本机生成并提交跑步数据，使用前请自行确认符合学校规定，风险自负。</li>
               <li>账号、密码、人脸照片等数据只保存在本机，不会上传到第三方服务器。</li>
               <li>因使用本软件产生的一切后果由使用者自行承担。</li>
@@ -2200,14 +2201,14 @@ $('btn-yunrun').addEventListener('click',async()=>{
     }
     items.forEach(it=>{
       if(!it.ok)setAccountStatus(it.id,'bad','启动失败：'+(it.error||'未知错误'));
-      else setAccountStatus(it.id,d.fast?'run':'wait',d.fast?'执行中…':'排队中…');
+      else setAccountStatus(it.id,d.fast?'run':'wait',d.fast?'执行中…':'等待中…');
     });
     $('kv-task').textContent=items.length+' 个账号';
     if(d.fast){
       renderMultiFast(items);
     }else{
       $('run-state').textContent='多账号';
-      startMultiPoll(items,Number(d.gap_seconds)||gapMin,multiOn?'多账号':'当前账号');
+      startMultiPoll(items,Number(d.gap_seconds)||gapMin);
     }
   }catch(e){note.className='task-note err';note.textContent=e.message;}
   finally{if(!pollTimer)btn.disabled=false;}
@@ -2283,7 +2284,9 @@ function startPoll(taskId){
 
 /* ── 多账号同步跑 ── */
 function renderMultiFast(items){
+  const total=items.length;
   const bad=items.filter(it=>!it.ok||(it.result&&it.result.qualified===false));
+  const good=total-bad.length;
   const lines=items.map(it=>{
     const who=esc(it.user||it.id||'账号');
     const area=it.ra_name?` · ${esc(it.ra_name)}`:'';
@@ -2291,9 +2294,9 @@ function renderMultiFast(items){
     const r=it.result||{};
     return `${who}${area}：${r.qualified===false?'不合格':'完成'}${(r.msg||r.reason)?' · '+esc(r.msg||r.reason):''}`;
   });
-  $('run-state').textContent=bad.length?'部分失败':'完成';
-  $('run-state-sub').textContent=`${items.length-bad.length}/${items.length} 个账号成功`;
-  setRing(bad.length?0:1);
+  $('run-state').textContent=`${good}/${total}`;
+  $('run-state-sub').innerHTML=`已完成 ${good}/${total}<br>待完成 0`+(bad.length?`<br>失败 ${bad.length}`:'');
+  setRing(total?good/total:0);
   items.forEach(it=>{
     if(!it.ok)setAccountStatus(it.id,'bad','失败：'+(it.error||'未知错误'));
     else if(it.result&&it.result.qualified===false)setAccountStatus(it.id,'bad','不合格：'+((it.result.msg||it.result.reason)||'平台判定不合格'));
@@ -2305,14 +2308,15 @@ function renderMultiFast(items){
   $('btn-yunrun').disabled=false;
   loadStats();
 }
-function startMultiPoll(items,gap,label){
+function startMultiPoll(items,gap){
   clearInterval(pollTimer);
   let state=items.map(it=>({...it,status:it.task_id?'pending':'failed',result:it.error||'',progress:{}}));
   $('kv-task').textContent=state.length+' 个账号';
-  $('run-state').textContent=label||'多账号';
-  $('run-state-sub').textContent='0/'+state.length;
+  $('run-state').textContent='0/'+state.length;
+  $('run-state-sub').innerHTML=`已完成 0/${state.length}<br>待完成 ${state.length} · 等待中`;
+  setRing(0);
   $('run-note').className='task-note';
-  $('run-note').textContent=`已启动 ${state.filter(x=>x.task_id).length} 个账号，启动间隔 ${gap} 秒；等待中…`;
+  $('run-note').innerHTML=`已完成 0/${state.length} 个账号 · 待完成 ${state.length} 个<br>已启动 ${state.filter(x=>x.task_id).length} 个账号，启动间隔 ${gap} 秒；等待中…`;
   let busy=false;
   const tick=async()=>{
     if(busy)return;
@@ -2327,22 +2331,24 @@ function startMultiPoll(items,gap,label){
         if(it.status==='done')setAccountStatus(it.id,'ok','成功'+(it.result?'：'+it.result:''));
         else if(it.status==='failed')setAccountStatus(it.id,'bad','失败：'+(it.result||it.error||'未知错误'));
         else if(it.status==='running')setAccountStatus(it.id,'run','进行中…');
-        else setAccountStatus(it.id,'wait','排队中…');
+        else setAccountStatus(it.id,'wait','等待中…');
       });
-      let sum=0,running=0,done=0,failed=0;
+      let done=0,failed=0,pending=0;
       const lines=state.map(it=>{
         const prog=runProgress(it);
         const who=esc(it.user||it.id)+(it.ra_name?` · ${esc(it.ra_name)}`:'');
-        if(it.status==='done'){done++;sum+=1;return `${who}：完成 ${esc(it.result||'')}`;}
+        if(it.status==='done'){done++;return `${who}：完成 ${esc(it.result||'')}`;}
         if(it.status==='failed'){failed++;return `${who}：失败 ${esc(it.result||it.error||'')}`;}
-        running++;sum+=prog?prog.frac:0;
-        return `${who}：${it.status==='running'?'进行中':'排队'}${prog?' · '+esc(prog.label):''}`;
+        if(it.status!=='running')pending++;
+        return `${who}：${it.status==='running'?'进行中':'等待中'}${prog?' · '+esc(prog.label):''}`;
       });
-      $('run-state').textContent=`${done+failed}/${state.length}`;
-      $('run-state-sub').textContent=`进行 ${running} · 完成 ${done}`+(failed?` · 失败 ${failed}`:'');
-      setRing(state.length?sum/state.length:0);
+      const remaining=state.length-done-failed;
+      const waiting=remaining>0&&pending>0?' · 等待中':'';
+      $('run-state').textContent=`${done}/${state.length}`;
+      $('run-state-sub').innerHTML=`已完成 ${done}/${state.length}<br>待完成 ${remaining}${waiting}`+(failed?`<br>失败 ${failed}`:'');
+      setRing(state.length?done/state.length:0);
       $('run-note').className='task-note';
-      $('run-note').innerHTML=lines.join('<br>');
+      $('run-note').innerHTML=`已完成 ${done}/${state.length} 个账号 · 待完成 ${remaining} 个`+(failed?` · 失败 ${failed}`:'')+'<br>'+lines.join('<br>');
       if(state.every(x=>x.status==='done'||x.status==='failed')){
         clearInterval(pollTimer);pollTimer=null;
         $('btn-yunrun').disabled=false;
@@ -3495,7 +3501,7 @@ if(window.matchMedia){
 applyTheme();
 
 /* ── 用户协议：首次打开必须同意 ── */
-const AGREE_KEY='moli_user_agreement_v2';
+const AGREE_KEY='moli_user_agreement_v3';
 function agreementAccepted(){try{return localStorage.getItem(AGREE_KEY)==='1';}catch(e){return false;}}
 function showAgreement(){const m=$('agree-mask');if(m)m.hidden=false;}
 function hideAgreement(){const m=$('agree-mask');if(m)m.hidden=true;}
