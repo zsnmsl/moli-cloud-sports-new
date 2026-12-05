@@ -493,7 +493,10 @@ class Bridge:
 
     def track_query(self, payload=None):
         p = self._payload(payload)
-        return self._call(api.track_query(str(p.get("school_code", "")), str(p.get("ra_name", ""))))
+        return self._call(api.track_query(
+            str(p.get("school_code", "")), str(p.get("ra_name", "")),
+            str(p.get("file", "")),
+        ))
 
     def track_status(self, payload=None):
         p = self._payload(payload)

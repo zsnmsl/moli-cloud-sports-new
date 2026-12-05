@@ -240,10 +240,13 @@ async def track_status(school_code: str, ra_names: list[str]) -> dict[str, Any]:
     return {"checked": checked, "missing": missing}
 
 
-async def track_query(school_code: str, ra_name: str) -> dict[str, Any]:
+async def track_query(school_code: str, ra_name: str, file: str = "") -> dict[str, Any]:
     """查询某学校某跑区是否已录入轨迹文件，并返回轨迹点供界面载入。"""
     school_code = _check_path_part("school_code", school_code)
     ra_name = _check_path_part("ra_name", ra_name)
+    file = (file or "").strip()
+    if file:
+        file = _check_path_part("file", file)
     tracks_dir = ROOT / "data" / "tracks" / school_code
     if not tracks_dir.is_dir():
         return {"found": False, "message": f"学校 {school_code} 暂无任何轨迹，请去录入"}
@@ -253,7 +256,13 @@ async def track_query(school_code: str, ra_name: str) -> dict[str, Any]:
         except FileNotFoundError:
             # 兼容旧数据：只有“通用/default”轨迹时仍让界面能载入
             paths = track_gen.choose_json_files_by_ra_name(ra_name, str(tracks_dir))
-        path = paths[0]
+        if file:
+            matches = [p for p in paths if Path(p).stem == file]
+            if not matches:
+                raise AppError(f"轨迹 {file} 不存在")
+            path = matches[0]
+        else:
+            path = paths[0]
         try:
             points = json.loads(Path(path).read_text(encoding="utf-8"))
         except Exception:
