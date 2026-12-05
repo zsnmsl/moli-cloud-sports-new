@@ -119,6 +119,9 @@ DEFAULT_STYLE: Dict[str, float] = {
     "point_noise_pct": 7.0,
     "walk_chance_pct": 90.0,      # 2 km 里"走一段"的概率（真机那条就有一段走）
     "glitch_pct": 1.2,
+    "narrow_limit_enabled": 0.0,   # 窄口自动限宽开关：0=关闭（保持原轨迹效果），1=开启
+    "narrow_min_gap_m": 2.4,        # 触发限宽的局部净宽阈值，仅开启时生效
+    "narrow_margin_m": 0.45,        # 两侧预留安全边距，避免贴到原轨迹另一侧
 }
 
 MAX_LATERAL_DEVIATION_M: float = 12.0   # 没有围栏时的兜底：离原轨迹最远这么多米
@@ -138,6 +141,9 @@ STYLE_BOUNDS: Dict[str, Tuple[float, float]] = {
     "point_noise_pct": (0.0, 20.0),
     "walk_chance_pct": (0.0, 100.0),
     "glitch_pct": (0.0, 6.0),
+    "narrow_limit_enabled": (0.0, 1.0),
+    "narrow_min_gap_m": (0.5, 12.0),
+    "narrow_margin_m": (0.0, 3.0),
 }
 
 
@@ -308,15 +314,24 @@ def rotate_closed_route(points: Sequence[GPSPoint], offset: int) -> List[GPSPoin
     return rotated
 
 
-def _track_file_matches_area(file_name: str, ra_name: str) -> bool:
-    """判断轨迹文件名是否属于某个跑区。
+def shared_area_name(ra_name: str) -> str:
+    """只按场地共享轨迹：去掉年级/性别前缀，保留南操场/北操场等场地名。"""
+    name = str(ra_name or "").strip()
+    for prefix in (
+        "大一女生跑", "大一男生跑", "大二女生跑", "大二男生跑",
+        "大三女生跑", "大三男生跑", "大四女生跑", "大四男生跑",
+    ):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+            break
+    return name.lstrip("-—_ ：: ").strip() or str(ra_name or "").strip()
 
-    约定：
-    - ``<跑区>.json``：该跑区的第一条/旧版轨迹；
-    - ``<跑区>__<任意后缀>.json``：同一跑区的多条轨迹。
-    """
-    stem = Path(file_name).stem.strip().casefold()
-    area = ra_name.strip().casefold()
+
+def _track_file_matches_area(file_name: str, ra_name: str) -> bool:
+    """按共享场地名匹配轨迹文件；同一场地的多条轨迹全部保留。"""
+    raw_stem = Path(file_name).stem.strip()
+    stem = shared_area_name(raw_stem).strip().casefold()
+    area = shared_area_name(ra_name).strip().casefold()
     if not stem or not area:
         return False
     return stem == area or stem.startswith(area + "__")
@@ -325,8 +340,8 @@ def _track_file_matches_area(file_name: str, ra_name: str) -> bool:
 def choose_json_files_by_ra_name(ra_name: str, json_dir: str, strict: bool = False) -> List[str]:
     """返回某个跑区下全部匹配的轨迹文件（按文件名排序）。
 
-    同一个跑区可以有多条轨迹：``操场.json``、``操场__2.json``、
-    ``操场__备用.json`` 都会被识别。跑步时由调用方随机选一条。
+    同一个场地可以有多条轨迹：``南操场.json``、``南操场__2.json``、
+    ``南操场__备用.json`` 都会被识别。年级/性别不同但场地相同的跑区共用这些文件。
 
     strict=True 时只认专属文件，不落到 ``通用.json`` / ``default.json``，
     用于保存/统计当前跑区自己的多条轨迹。
@@ -959,11 +974,73 @@ def offset_at(field: Dict[str, Any], s_m: float) -> GPSPoint:
     if limit < 900.0:
         cos_lat = max(0.2, math.cos(math.radians(field.get("lat0", 0.0))))
         mag = math.hypot(d_lon * METERS_PER_DEG_LAT * cos_lat, d_lat * METERS_PER_DEG_LAT)
-        if mag > limit > 0:
+        if mag > limit:
+            if limit <= 0:
+                return (0.0, 0.0)
             k = limit / mag
             d_lon *= k
             d_lat *= k
     return (d_lon, d_lat)
+
+
+def build_width_field(base: Sequence[GPSPoint], cumulative: Sequence[float],
+                      style: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """给窄口构造“允许偏移宽度”：只有窄口自动限宽开启时才被调用。
+
+    宽处不限制；窄处把横向偏移压到局部净宽的一半，避免多圈挤到同一点。
+    首尾闭合位置不算窄口，避免把正常闭合误报成冲突。
+    """
+    cfg = normalize_style(style)
+    min_gap = float(cfg.get("narrow_min_gap_m", 2.4))
+    margin = float(cfg.get("narrow_margin_m", 0.45))
+    pts = list(base[:-1]) if len(base) > 1 and base[0] == base[-1] else list(base)
+    n = len(pts)
+    if n < 8:
+        return {"cum": list(cumulative), "limit": []}
+    lat0 = sum(lat for _, lat in pts) / n
+    cos_lat = max(0.2, math.cos(math.radians(lat0)))
+    xy = [(lon * METERS_PER_DEG_LAT * cos_lat, lat * METERS_PER_DEG_LAT) for lon, lat in pts]
+
+    def pt_seg(px, py, a, b):
+        ax, ay = a; bx, by = b
+        dx, dy = bx - ax, by - ay
+        if dx == 0 and dy == 0:
+            return math.hypot(px - ax, py - ay)
+        u = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+        return math.hypot(px - (ax + u * dx), py - (ay + u * dy))
+
+    # 用累计里程排除相邻段，不能只按点序号排除：轨迹平滑重采样后，相邻点可能隔着 10 个序号。
+    # 否则一条正常闭合跑道会被误认成“自己贴着自己”，整场限宽到接近 0。
+    arc = list(cumulative)
+    total = arc[-1] if arc else 0.0
+    neighbor_radius_m = max(8.0, min_gap * 2.0)
+    raw: List[float] = []
+    for i in range(n):
+        px, py = xy[i]
+        best = 999.0
+        for j in range(n):
+            if abs(i - j) <= 1 or (i == 0 and j == n - 1) or (j == 0 and i == n - 1):
+                continue
+            mid_s = arc[j]
+            near = abs(arc[i] - mid_s)
+            if near > total / 2:
+                near = total - near
+            if near <= neighbor_radius_m:
+                continue
+            a, b = xy[j], xy[(j + 1) % n]
+            d = pt_seg(px, py, a, b)
+            if d < best:
+                best = d
+        raw.append(best)
+
+    # 宽于阈值不限制；窄口最大偏移 = 两侧净宽的一半 - 安全边距；0 表示完全收回原轨迹。
+    limits = []
+    for gap in raw:
+        if gap >= min_gap:
+            limits.append(999.0)
+        else:
+            limits.append(max(0.0, gap * 0.5 - margin))
+    return {"cum": list(cumulative), "limit": limits}
 
 
 def fit_field_scale(base: Sequence[GPSPoint], cumulative: Sequence[float],
@@ -994,8 +1071,13 @@ def fit_field_scale(base: Sequence[GPSPoint], cumulative: Sequence[float],
             if not ok:
                 break
         if ok:
+            if normalize_style(style).get("narrow_limit_enabled", 0.0) >= 0.5:
+                field["width"] = build_width_field(base, cumulative, style)
             return field
-    return make_route_field(style, random.Random(rng.getrandbits(32)), lap_length, lat0, 0.05)
+    field = make_route_field(style, random.Random(rng.getrandbits(32)), lap_length, lat0, 0.05)
+    if normalize_style(style).get("narrow_limit_enabled", 0.0) >= 0.5:
+        field["width"] = build_width_field(base, cumulative, style)
+    return field
 
 
 def _edge_envelope(t: float, edge: float = EDGE_ZERO_FRACTION) -> float:
@@ -1157,10 +1239,13 @@ def suggest_style_from_record(report: Dict[str, Any],
 
 def analyze_route_defects(points: Sequence[GPSPoint], min_gap_m: float = 3.0,
                           max_report: int = 5) -> List[Dict[str, Any]]:
-    """找出轨迹"两侧贴太近"的地方（窄口/自交）。
+    """预判生成后真正可能“收束”的位置，而不是单纯把距离近的线段都报错。
 
-    这种地方所有圈都会挤过去，模拟出来就是"几条线收成一束"——不是生成的问题，
-    是画出来的跑道在这里没收口。界面里提示用户重画。
+    判定条件：
+    1. 两段轨迹不能是相邻段或首尾邻接段；
+    2. 间距要小于“默认横向偏移 + 圈内摆动 + GPS 噪声”的预算；
+    3. 同一片连续冲突合并成一个点；
+    4. 红点取两段最近点的中点，而不是随便取某一段的起点。
     """
     if len(points) < 8:
         return []
@@ -1180,30 +1265,98 @@ def analyze_route_defects(points: Sequence[GPSPoint], min_gap_m: float = 3.0,
     cos_lat = max(0.2, math.cos(math.radians(lat0)))
     xy = [(lon * METERS_PER_DEG_LAT * cos_lat, lat * METERS_PER_DEG_LAT) for lon, lat in pts]
     n = len(xy)
+    def dist_local(a, b):
+        return math.hypot(a[0] - b[0], a[1] - b[1])
 
-    def pt_seg(px: float, py: float, a, b) -> float:
+    arc = [0.0]
+    for i in range(n):
+        arc.append(arc[-1] + dist_local(xy[i], xy[(i + 1) % n]))
+    total_arc = arc[-1]
+
+    def nearest_on_segment(p, a, b):
         ax, ay = a
         bx, by = b
         dx, dy = bx - ax, by - ay
         if dx == 0 and dy == 0:
-            return math.hypot(px - ax, py - ay)
-        s = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
-        return math.hypot(px - (ax + s * dx), py - (ay + s * dy))
+            return a
+        u = max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / (dx * dx + dy * dy)))
+        return (ax + u * dx, ay + u * dy)
 
-    found: List[Dict[str, Any]] = []
+    def dist(a, b):
+        return math.hypot(a[0] - b[0], a[1] - b[1])
+
+    # 预算按默认生成风格估算：圈梯子偏移 + 圈内摆动 + GPS 噪声。
+    # 只在两段“近到会被偏移压住”时才提示，不把正常闭合/相邻段算成冲突。
+    cfg = DEFAULT_STYLE
+    shift = float(cfg.get("path_shift_m", 4.5))
+    wobble = float(cfg.get("path_wobble_m", 1.8))
+    noise = float(cfg.get("gps_noise_m", 1.3))
+    # 只将明显回折/反向的窄段视为收束风险；同向的前后段不应标红。
+    budget = max(1.0, shift + wobble + noise)
+
+    candidates = []
     for i in range(n):
-        for j in range(i + 2, n - 1):
-            if i == 0 and j >= n - 2:
+        for j in range(i + 1, n):
+            if j == i + 1 or (closed and i == 0 and j == n - 1):
+                continue
+            # 用沿路线的累计里程排除相邻段，而不是固定跳过 3 个点。
+            # 原始轨迹点距差异很大：固定序号会漏掉近端窄口，也会误报远端正常段。
+            if closed:
+                # 环上点距 = 沿两个方向的最短里程；0 与 total 是同一点。
+                delta=abs(arc[j]-arc[i])
+                if min(delta,total_arc-delta)<12.0:
+                    continue
+            else:
+                if abs(arc[j]-arc[i])<12.0:
+                    continue
+            # 闭合首尾的邻接需结合沿路线距离判断，不能只按序号一律忽略，
+            # 否则真正靠近起点/终点的自交也会被漏报。
+            # 同向的相邻/前后段属于正常连续轨迹，不是两条挤在一起的路线。
+            # 方向大致反向，或存在近 90° 交叉，才需要进一步判断间距。
+            va=(xy[(i + 1) % n][0]-xy[i][0],xy[(i + 1) % n][1]-xy[i][1])
+            vb=(xy[(j + 1) % n][0]-xy[j][0],xy[(j + 1) % n][1]-xy[j][1])
+            dot=va[0]*vb[0]+va[1]*vb[1]
+            na=math.hypot(*va);nb=math.hypot(*vb)
+            if na>1e-9 and nb>1e-9 and dot/(na*nb)>0.2:
                 continue
             a, b = xy[i], xy[(i + 1) % n]
             c, d = xy[j], xy[(j + 1) % n]
-            gap = min(pt_seg(a[0], a[1], c, d), pt_seg(b[0], b[1], c, d),
-                      pt_seg(c[0], c[1], a, b), pt_seg(d[0], d[1], a, b))
-            if gap < min_gap_m:
-                found.append({"seg_a": i, "seg_b": j, "gap_m": round(gap, 2),
-                              "lon": round(pts[i][0], 7), "lat": round(pts[i][1], 7)})
-    found.sort(key=lambda item: item["gap_m"])
-    return found[:max_report]
+            pairs = [
+                (a, nearest_on_segment(a, c, d)),
+                (b, nearest_on_segment(b, c, d)),
+                (c, nearest_on_segment(c, a, b)),
+                (d, nearest_on_segment(d, a, b)),
+            ]
+            pa, pb = min(pairs, key=lambda pair: dist(pair[0], pair[1]))
+            gap = dist(pa, pb)
+            if gap < budget:
+                mid = ((pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5)
+                lon = mid[0] / (METERS_PER_DEG_LAT * cos_lat)
+                lat = mid[1] / METERS_PER_DEG_LAT
+                candidates.append({"seg_a": i, "seg_b": j, "gap_m": round(gap, 2),
+                                   "lon": round(lon, 7), "lat": round(lat, 7),
+                                   "score": gap})
+
+    # 合并同一片冲突：避免相邻线段重复报一串红点。
+    candidates.sort(key=lambda item: item["score"])
+    merged: List[Dict[str, Any]] = []
+    for item in candidates:
+        hit = None
+        for old in merged:
+            if math.hypot((item["lon"] - old["lon"]) * METERS_PER_DEG_LAT * cos_lat,
+                          (item["lat"] - old["lat"]) * METERS_PER_DEG_LAT) < 18.0:
+                hit = old
+                break
+        if hit is not None:
+            # 保留最小间距，位置取两次冲突的中点，避免同一条窄口重复铺满红点。
+            if item["score"] < hit["score"]:
+                hit["score"] = item["score"]
+                hit["gap_m"] = item["gap_m"]
+                hit["lon"] = item["lon"]
+                hit["lat"] = item["lat"]
+            continue
+        merged.append(item)
+    return merged[:max_report]
 
 
 def sample_width_limit(width: Optional[Dict[str, Any]], s_m: float) -> float:

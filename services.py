@@ -315,7 +315,7 @@ def api_route_health() -> dict:
                 closed, _ = track_gen.prepare_route_points(pts, route_mode="auto")
             except Exception:      # noqa: BLE001 - 坏文件跳过，不让它拖垮界面
                 continue
-            defects = track_gen.analyze_route_defects(closed)
+            defects = track_gen.analyze_route_defects(closed, min_gap_m=0.0)
             if defects:
                 bad.append({"school": path.parent.name, "name": path.stem,
                             "defects": defects})
@@ -1446,6 +1446,8 @@ async def api_track_upload(req: TrackUploadRequest):
     school_code = req.school_code.strip()
     if not ra_name or not school_code:
         raise AppError("school_code / ra_name 不能为空")
+    # 写入文件也归一为共享场地名；界面传的年级/性别只用于上报，不再落到轨迹文件名。
+    file_area_name = track_gen.shared_area_name(ra_name)
     tracks_dir = Path(__file__).resolve().parent / "data" / "tracks" / school_code
     tracks_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1471,12 +1473,12 @@ async def api_track_upload(req: TrackUploadRequest):
         else:
             target = Path(existing[0])
     else:
-        base = tracks_dir / f"{ra_name}.json"
+        base = tracks_dir / f"{file_area_name}.json"
         if not base.exists():
             target = base
         else:
-            label = (req.track_label or "").strip()
-            if label and label.casefold() != ra_name.casefold():
+            label = track_gen.shared_area_name((req.track_label or "").strip())
+            if label and label.casefold() not in {ra_name.casefold(), file_area_name.casefold()}:
                 for ch in ("/", "\\"):
                     if ch in label:
                         raise AppError("轨迹名称不能含路径分隔符")
@@ -1489,7 +1491,7 @@ async def api_track_upload(req: TrackUploadRequest):
             else:
                 label = ""
             if label:
-                stem = f"{ra_name}__{label}"
+                stem = f"{file_area_name}__{label}"
                 target = tracks_dir / f"{stem}.json"
                 n = 2
                 while target.exists():
@@ -1497,9 +1499,9 @@ async def api_track_upload(req: TrackUploadRequest):
                     n += 1
             else:
                 n = 2
-                while (tracks_dir / f"{ra_name}__{n}.json").exists():
+                while (tracks_dir / f"{file_area_name}__{n}.json").exists():
                     n += 1
-                target = tracks_dir / f"{ra_name}__{n}.json"
+                target = tracks_dir / f"{file_area_name}__{n}.json"
 
     target.write_text(_json.dumps(cleaned, ensure_ascii=False), encoding="utf-8")
 

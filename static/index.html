@@ -999,6 +999,10 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
               <div class="plan-row" style="margin:0"><label title="每一圈的起点横向挪开多少米；按顺序慢慢漂，不会互相穿插">每圈路径偏移 米</label><input id="ro-shift" inputmode="decimal" placeholder="4.5"></div>
               <div class="plan-row" style="margin:0"><label title="同一圈内左右轻微摆动的幅度">圈内摆动 米</label><input id="ro-wobble" inputmode="decimal" placeholder="1.8"></div>
             </div>
+            <div class="plan-row" style="margin-top:10px">
+              <label class="tk-chk" style="margin:0"><input type="checkbox" id="ro-narrow-limit"> 窄口自动限宽</label>
+              <small>默认关闭，保持原轨迹效果。开启后，轨迹窄口会自动缩小横向偏移，减少结算时挤成一点。</small>
+            </div>
             <div class="row2" style="margin-top:10px">
               <div class="plan-row" style="margin:0"><label title="每个定位点的随机漂移量；1.3 接近真机 11-22 那条的手感，0.7 更顺">GPS 噪声 米</label><input id="ro-gps" inputmode="decimal" placeholder="1.3"></div>
               <div class="plan-row" style="margin:0"><label title="逐点速度上下的百分比抖动">逐点抖动 %</label><input id="ro-pnoise" inputmode="decimal" placeholder="7"></div>
@@ -1112,7 +1116,7 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
           <details class="app-card set-acc">
             <summary><span class="v-label">关于</span><i class="acc-chev">▾</i></summary>
             <div class="acc-body">
-            <div class="ab-top"><b>茉莉 · 云运动</b><span class="pill gold">v2.1</span></div>
+            <div class="ab-top"><b>茉莉 · 云运动</b><span class="pill gold">v2.2</span></div>
             <p class="ab-desc">校园跑步 App「云运动」的第三方桌面客户端，仅供学习交流与技术研究。账号、轨迹、照片等数据只存本机。</p>
             <button class="ab-url" id="btn-repo" type="button">github.com/zsnmsl/moli-cloud-sports-new</button>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px">
@@ -1259,7 +1263,7 @@ let relogged=false;
 let dtMap=null,drMap=null;
 let dtOverlays=[],drFenceOverlays=[];
 let drPoints=[],drMarkers=[],drLine=null,drFence=[],drCps=[],drDrawing=false,drChecked=false;
-let drHealthMarkers=[],drHealthDefects=[],drDirty=false,drCurrentTrack='',drMenuIndex=-1;
+let drHealthMarkers=[],drHealthDefects=[],drDirty=false,drCurrentTrack='',drMenuIndex=-1,drTrackQuerySerial=0;
 
 const bridgeApi=()=>(window.pywebview&&window.pywebview.api)?window.pywebview.api:null;
 async function call(name,args={}){
@@ -1827,8 +1831,8 @@ document.querySelectorAll('select[hidden]').forEach(sel=>{
   };
   btn.addEventListener('click',e=>{e.stopPropagation();panel.hidden=!panel.hidden;if(!panel.hidden)render();});
   document.addEventListener('click',e=>{if(!dd.contains(e.target))panel.hidden=true;});
-  new MutationObserver(sync).observe(sel,{childList:true});  // 选项被重新生成时同步按钮文字
-  sel.addEventListener('change',sync);
+  new MutationObserver(()=>{sync();render();}).observe(sel,{childList:true});  // 动态选项更新时同步按钮和面板，避免只显示旧的一条
+  sel.addEventListener('change',()=>{sync();render();});
   sync();
 });
 async function loadSchools(){
@@ -3213,15 +3217,19 @@ function syncTrackSelectLabel(){
 }
 async function queryTrack(file=''){
   const a=(session?.run_areas||[])[Number($('dr-area').value)];if(!a)return;
+  const querySerial=++drTrackQuerySerial;
   const hint=$('draw-tracks-hint');if(hint)hint.hidden=true;
   try{
     const q=await call('track_query',{school_code:session.school_code,ra_name:a.raName||'',file:file||''});
+    // 快速切换跑区/轨迹时，旧响应不得覆盖当前下拉和地图。
+    if(querySerial!==drTrackQuerySerial)return;
     const files=Array.isArray(q.files)?q.files:[];
     const count=Number(q.count)||files.length||(q.found?1:0);
     const sel=$('dr-track-select');
     if(sel){
       sel.innerHTML='<option value="">＋ 新建轨迹</option>'+files.map(f=>`<option value="${esc(f)}">${esc(f)}</option>`).join('');
     }
+    syncTrackSelectLabel();
     const autoFirst=!file&&!drPoints.length&&q.found&&q.file;
     const chosen=file||(autoFirst?q.file:drCurrentTrack);
     if(sel)sel.value=files.includes(chosen)?chosen:'';
@@ -3248,16 +3256,31 @@ async function queryTrack(file=''){
       $('dr-hud').scrollIntoView({block:'nearest'});
     }
     refreshRouteHealth();
-  }catch(e){$('draw-found').textContent='未查询';$('dr-note').className='task-note err';$('dr-note').textContent=e.message;}
+  }catch(e){
+    if(querySerial!==drTrackQuerySerial)return;
+    // 查询失败时不能保留“新下拉选择 + 旧地图点”，否则保存会覆盖错文件。
+    const sel=$('dr-track-select');
+    if(sel)sel.value=drCurrentTrack||'';
+    syncTrackSelectLabel();
+    $('draw-found').textContent='未查询';
+    $('dr-note').className='task-note err';
+    $('dr-note').textContent=e.message;
+  }
 }
 $('dr-track-select').addEventListener('change',async()=>{
   const file=$('dr-track-select').value;
+  const previousTrack=drCurrentTrack;
   if(drDirty&&drPoints.length&&!window.confirm('切换轨迹会清空当前绘制点，继续？')){
-    $('dr-track-select').value=drCurrentTrack||'';
+    $('dr-track-select').value=previousTrack||'';
+    syncTrackSelectLabel();
     return;
   }
+  drCurrentTrack=file||'';
+  syncTrackSelectLabel();
   if(!file){
+    drTrackQuerySerial++;  // 取消旧查询，避免迟到的响应自动载入第一条
     drReset();
+    drCurrentTrack='';
     const a=(session?.run_areas||[])[Number($('dr-area').value)];
     $('dr-name').value=(a&&a.raName)||'';
     $('dr-note').className='task-note';$('dr-note').textContent='已切换到新建轨迹；在地图上点击开始画点。';
@@ -3300,12 +3323,31 @@ function drClearHealthMarkers(){
   if(drHealthMarkers.length&&drMap)drMap.remove(drHealthMarkers);
   drHealthMarkers=[];
 }
+function drDropHealthNear(lng,lat){
+  // 删点时只移除离该点最近的一个收束标记，保留其他冲突点。
+  let best=-1,bestD=Infinity;
+  const cos=Math.cos(lat*Math.PI/180);
+  drHealthDefects.forEach((d,i)=>{
+    const dx=(Number(d.lon)-lng)*cos,dy=Number(d.lat)-lat,dist=dx*dx+dy*dy;
+    if(Number.isFinite(dist)&&dist<bestD){bestD=dist;best=i;}
+  });
+  if(best>=0&&bestD<=1.2e-7)drHealthDefects.splice(best,1);
+  if(!drHealthDefects.length){drInvalidateHealth();return;}
+  renderDrHealthMarkers();
+  const box=$('draw-health');
+  if(box){
+    box.hidden=false;
+    box.textContent='还有 '+drHealthDefects.length+' 个可能的收束位置；当前为未保存修改，保存后将重新检测。';
+  }
+}
 function drInvalidateHealth(){
+  drHealthDefects=[];
   drClearHealthMarkers();
   const box=$('draw-health');if(box){box.hidden=true;box.textContent='';}
 }
 function drRemovePointAt(idx){
   if(idx<0||idx>=drPoints.length)return;
+  const removed=drPoints[idx];
   drPoints.splice(idx,1);
   drDirty=true;
   drRebuildMarkers();
@@ -3315,7 +3357,7 @@ function drRemovePointAt(idx){
   }else if(drLine){
     drMap.remove(drLine);drLine=null;
   }
-  drInvalidateHealth();
+  drDropHealthNear(removed[0],removed[1]);
   drChecked=false;$('btn-dr-save').disabled=true;
   $('dr-hud').textContent=drPoints.length+' 个点 · 已删除一个点';
   hideDrPointMenu();
@@ -3351,6 +3393,7 @@ function drReset(){
   drInvalidateHealth();
   drPoints=[];drMarkers=[];drLine=null;drDrawing=false;drChecked=false;
   drDirty=false;drCurrentTrack='';
+  drHealthDefects=[];
   hideDrPointMenu();
   $('btn-dr-start').textContent='开始绘制';$('btn-dr-save').disabled=true;
   $('dr-hud').textContent='点击「开始绘制」后，在地图上逐点点击';
@@ -3386,21 +3429,37 @@ $('btn-dr-check').addEventListener('click',async()=>{
 });
 $('btn-dr-save').addEventListener('click',async()=>{
   const note=$('dr-note');
+  const btn=$('btn-dr-save');
+  if(btn.disabled)return;  // 防止双击新增出两条文件
   const name=$('dr-name').value.trim();
   if(!name){note.className='task-note err';note.textContent='请填写轨迹名称（默认用跑区名即可）';return;}
+  const saveArea=$('dr-area').value;
+  const saveTrack=$('dr-track-select').value;
+  const saveVersion=drPoints.length+':'+drPoints.map(p=>p[0].toFixed(7)+','+p[1].toFixed(7)).join('|');
+  btn.disabled=true;
   try{
     // 下拉选中已有轨迹 = 覆盖该条；选中「＋ 新建轨迹」= 新增一条。
-    const currentTrack=$('dr-track-select').value;
+    const currentTrack=saveTrack;
     const overwrite=!!currentTrack;
     const d=await call('upload',{...drBody(),name,overwrite,overwrite_file:overwrite?currentTrack:''});
     const saved=d.message||{};
     const cnt=Number(saved.count)||0;
     note.className='task-note';
     note.textContent=`保存成功：${saved.file||d.name} · ${d.distance_m} 米`+(cnt?` · 该跑区共 ${cnt} 条轨迹`:'');
-    drDirty=false;
-    await queryTrack(saved.file||'');
-    refreshRouteHealth();
+    const currentVersion=drPoints.length+':'+drPoints.map(p=>p[0].toFixed(7)+','+p[1].toFixed(7)).join('|');
+    const unchanged=$('dr-area').value===saveArea
+      && $('dr-track-select').value===saveTrack
+      && currentVersion===saveVersion;
+    if(unchanged){
+      drDirty=false;
+      await queryTrack(saved.file||'');
+      refreshRouteHealth();
+    }
   }catch(e){note.className='task-note err';note.textContent=e.message;}
+  finally{
+    if($('btn-dr-check')&&!drChecked)btn.disabled=true;
+    else btn.disabled=false;
+  }
 });
 
 /* ── 设置 ── */
@@ -3576,7 +3635,7 @@ const RUN_OPT_DEFAULT={
   style:{lap_drift_pct:0.5,speed_jitter_pct:5,fatigue_dip_pct:55,finish_kick_pct:0,
          cadence_swing_pct:8,
          path_shift_m:4.5,path_wobble_m:1.8,gps_noise_m:1.3,
-         point_noise_pct:7,glitch_pct:1.2,walk_chance_pct:90}
+         point_noise_pct:7,glitch_pct:1.2,walk_chance_pct:90,narrow_limit_enabled:0,narrow_min_gap_m:2.4,narrow_margin_m:0.45}
 };
 function runOptNote(html,cls){const el=$('run-opt-state');el.innerHTML=html||'—';el.className='set-info'+(cls?' '+cls:'');}
 function fillRunOptions(o,note){
@@ -3603,6 +3662,7 @@ function fillRunOptions(o,note){
   if($('ro-pnoise'))$('ro-pnoise').value=st.point_noise_pct??RUN_OPT_DEFAULT.style.point_noise_pct;
   if($('ro-glitch'))$('ro-glitch').value=st.glitch_pct??RUN_OPT_DEFAULT.style.glitch_pct;
   if($('ro-walk'))$('ro-walk').value=st.walk_chance_pct??RUN_OPT_DEFAULT.style.walk_chance_pct;
+  if($('ro-narrow-limit'))$('ro-narrow-limit').checked=Number(st.narrow_limit_enabled||0)>=0.5;
   runOptNote(`配速 <b>${esc(p[0])}–${esc(p[1])}</b> min/km · 步频 <b>${esc(c[0])}–${esc(c[1])}</b> spm · `
     +`步幅 <b>${esc(s[0])}–${esc(s[1])}</b> 米<br>圈间掉速 ${esc(st.lap_drift_pct??'—')}% · 浮动 ${esc(st.speed_jitter_pct??'—')}% · `
     +`全程掉速 ${esc(st.fatigue_dip_pct??'—')}% · 冲刺 ${esc(st.finish_kick_pct??'—')}%<br>`
@@ -3626,6 +3686,9 @@ function readRunOptions(){
       path_shift_m:num('ro-shift'),path_wobble_m:num('ro-wobble'),
       point_noise_pct:num('ro-pnoise'),glitch_pct:num('ro-glitch'),
       walk_chance_pct:num('ro-walk'),
+      narrow_limit_enabled:$('ro-narrow-limit')&&$('ro-narrow-limit').checked?1:0,
+      narrow_min_gap_m:2.4,
+      narrow_margin_m:0.45,
       gps_noise_m:num('ro-gps')??((runOpts&&runOpts.style&&runOpts.style.gps_noise_m)||RUN_OPT_DEFAULT.style.gps_noise_m)
     }
   };
