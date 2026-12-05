@@ -414,6 +414,7 @@ class YunRunRequest(BaseModel):
     metric_slot: int = -1               # 多账号批次中的序号，用于把跑姿窗口排开
     metric_total: int = 0
     start_delay_s: float = 0.0          # 慢速任务延迟启动，用于多账号错峰
+    defer: bool = False                 # 多账号快速模式：也转成后台任务，便于轮询进度
 
 
 class MultiRunRequest(BaseModel):
@@ -578,7 +579,8 @@ async def _do_yun_run(task_id: str, user: str, kwargs: dict, start_delay_s: floa
         logger.info("[_do_yun_run] task_id=%s 延迟 %.0f 秒启动", task_id, start_delay_s)
         await asyncio.sleep(float(start_delay_s))
     logger.info(
-        "[/yun_run] 慢速后台任务启动 task_id=%s 目标=%dm 人脸=%s",
+        "[/yun_run] %s后台任务启动 task_id=%s 目标=%dm 人脸=%s",
+        "快速" if kwargs.get("fast") else "慢速",
         task_id, kwargs.get("target_distance"),
         "有" if kwargs.get("face_image_path") else "无",
     )
@@ -712,7 +714,7 @@ async def api_yun_run(req: YunRunRequest):
         if pool:
             kwargs["face_image_paths"] = pool
 
-    if req.fast:
+    if req.fast and not req.defer:
         _running_users.add(run_key)
         try:
             result = await yun_run(**kwargs)
@@ -874,7 +876,7 @@ async def api_multi_run(req: MultiRunRequest):
     - 每个账号用自己的 token / 设备身份 / 跑区，不依赖当前界面单例；
     - 单跑区严格匹配，没有就报错；随机跑区只抽有轨迹的跑区；
     - 某个账号失败只记录该条错误，不影响其他账号；
-    - 慢速返回各自 task_id，由界面轮询；快速并发跑完后返回结果。
+    - 慢速/快速都先创建任务并返回 task_id，由界面轮询；快速任务只是单个任务执行快。
     """
     if not 1 <= int(req.target_distance) <= 5000:
         raise AppError("target_distance 需在 1~5000 米之间")
@@ -946,29 +948,11 @@ async def api_multi_run(req: MultiRunRequest):
         items.append(item)
 
     valid = [it for it in items if it.get("_req") is not None]
-    if valid and req.fast:
-        async def _start_one(it: dict) -> None:
-            try:
-                result = await api_yun_run(it["_req"])
-                it["ok"] = True
-                it["result"] = result.get("result") if isinstance(result, dict) else result
-                logger.info("[multi_run] %s 快速完成", it.get("user") or it["id"])
-            except Exception as e:  # noqa: BLE001
-                it["ok"] = False
-                it["error"] = getattr(e, "detail", None) or str(e)
-                logger.warning("[multi_run] %s 快速失败：%s", it.get("user") or it["id"], it["error"])
-
-        tasks = []
-        started = False
-        for it in valid:
-            if started:
-                await asyncio.sleep(gap)
-            started = True
-            tasks.append(asyncio.create_task(_start_one(it)))
-        if tasks:
-            await asyncio.gather(*tasks)
-    elif valid:
+    if valid:
+        # 快速/慢速都先创建后台任务并设置延迟，立即把 task_id 交给前端轮询；
+        # 快速任务只是单个任务执行得快，不再阻塞整个批次。
         for delay_idx, it in enumerate(valid):
+            it["_req"].defer = bool(req.fast)
             it["_req"].start_delay_s = float(delay_idx) * gap
             try:
                 result = await api_yun_run(it["_req"])
@@ -978,9 +962,9 @@ async def api_multi_run(req: MultiRunRequest):
                 it["ok"] = True
                 it["task_id"] = task_id
                 logger.info(
-                    "[multi_run] %s 任务已创建 task=%s 跑区=%s 延迟=%.0fs",
+                    "[multi_run] %s 任务已创建 task=%s 跑区=%s 延迟=%.0fs 模式=%s",
                     it.get("user") or it["id"], task_id, it.get("ra_name"),
-                    it["_req"].start_delay_s,
+                    it["_req"].start_delay_s, "快速" if req.fast else "慢速",
                 )
             except Exception as e:  # noqa: BLE001
                 it["ok"] = False

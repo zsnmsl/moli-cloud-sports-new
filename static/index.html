@@ -885,10 +885,10 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
               <select id="sel-area" hidden><option value="—">选择跑区</option></select>
             </div>
             <div class="row2">
-              <div class="m-field" style="margin:0"><input id="in-dist" type="number" value="2000" min="1" max="5000" step="10" placeholder="距离(米)"></div>
+              <div class="m-field" style="margin:0"><input id="in-dist" type="number" value="4790" min="1" max="5000" step="10" placeholder="距离(米)"></div>
               <div class="m-field" style="margin:0">
                 <div class="dd" data-dd="sel-speed"><button type="button" class="dd-btn"><span></span><i>▾</i></button><div class="dd-panel" hidden><div class="dd-list"></div></div></div>
-                <select id="sel-speed" hidden><option value="slow">慢速</option><option value="fast">快速</option></select>
+                <select id="sel-speed" hidden><option value="slow">慢速</option><option value="fast" selected>快速</option></select>
               </div>
             </div>
           </div>
@@ -2204,7 +2204,8 @@ $('btn-yunrun').addEventListener('click',async()=>{
       else setAccountStatus(it.id,d.fast?'run':'wait',d.fast?'执行中…':'等待中…');
     });
     $('kv-task').textContent=items.length+' 个账号';
-    if(d.fast){
+    const hasImmediateResults=items.length>0&&items.every(it=>it.ok&&it.result!==undefined&&it.result!==null);
+    if(d.fast&&hasImmediateResults){
       renderMultiFast(items);
     }else{
       $('run-state').textContent='多账号';
