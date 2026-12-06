@@ -23,6 +23,7 @@ import track_gen
 import secure_store
 import accounts
 import face_profiles
+import track_tags
 
 
 _LOG_DIR = Path(__file__).resolve().parent / "logs"
@@ -410,6 +411,7 @@ class YunRunRequest(BaseModel):
     ra_name: str
     face_base64: Optional[str] = None
     face_profile: Optional[str] = None  # 账号绑定的人脸方案；空 = 用全局当前方案
+    track_files: Optional[list[str]] = None   # 界面勾选的轨迹（文件名）；空 = 无可用轨迹
     vary_metrics: bool = False          # 多账号同步跑：按账号收窄跑姿区间
     metric_slot: int = -1               # 多账号批次中的序号，用于把跑姿窗口排开
     metric_total: int = 0
@@ -430,6 +432,7 @@ class MultiRunRequest(BaseModel):
     cadence_range_spm: Optional[Tuple[float, float]] = None
     stride_range_m: Optional[Tuple[float, float]] = None
     style: Optional[dict] = None
+    track_files: list[str] = []           # 主页勾选的轨迹（仅 area_mode=single 生效）；空 = 无可用轨迹
     gap_min_seconds: float = 10.0
     gap_max_seconds: float = 30.0
     gap_seconds: Optional[float] = None   # 兼容旧调用：给了就按固定值，否则在区间内随机
@@ -696,6 +699,14 @@ async def api_yun_run(req: YunRunRequest):
 
     if req.fast is not None:
         kwargs["fast"] = req.fast
+    # 轨迹：必须明确勾选；未勾选 = 没有可用轨迹，不再回退整个目录。
+    picked_tracks = track_tags.selected(req.school_code, req.ra_name)
+    if not picked_tracks and req.track_files:
+        picked_tracks = [str(n).strip() for n in req.track_files if str(n).strip()]
+    if not picked_tracks:
+        raise AppError("当前跑区没有勾选轨迹，请先在「选择轨迹」里勾选至少一条")
+    kwargs["track_files"] = picked_tracks
+    logger.info("[/yun_run] 使用轨迹 user=%s 勾选=%s", req.user, picked_tracks)
     run_key = _run_key(req.school_code, req.user)
     if run_key in _running_users:
         raise AppError("该账号当前正在跑步，请稍后再试")
@@ -776,15 +787,10 @@ def _pick_multi_area(areas: list, wanted_area: str, area_mode: str, school_code:
     return valid[0]
 
 
-def _multi_track_files(school_code: str, ra_name: str) -> list[str]:
+def _multi_track_files(school_code: str, ra_name: str = "") -> list[str]:
+    """本机轨迹池：只返回该跑区明确勾选的文件；未勾选返回空。"""
     tracks_dir = Path(track_gen.DEFAULT_TRACKS_DIR) / str(school_code or "")
-    try:
-        return track_gen.choose_json_files_by_ra_name(ra_name, str(tracks_dir), strict=True)
-    except (FileNotFoundError, ValueError):
-        try:
-            return track_gen.choose_json_files_by_ra_name(ra_name, str(tracks_dir))
-        except (FileNotFoundError, ValueError):
-            return []
+    return track_tags.paths_for(school_code, ra_name, tracks_dir)
 
 
 def _multi_face_pool(session: dict) -> tuple[str, int]:
@@ -901,12 +907,13 @@ async def api_multi_run(req: MultiRunRequest):
             max(0.0, min(3600.0, float(req.gap_min_seconds if req.gap_min_seconds is not None else 10))),
             max(0.0, min(3600.0, float(req.gap_max_seconds if req.gap_max_seconds is not None else 30))),
         ))
-        gap = float(random.randint(int(round(gap_min)), int(round(gap_max))))
+        gap = None
     area_mode = str(req.area_mode or "single").strip().lower()
     if area_mode not in ("single", "random"):
         raise AppError("area_mode 只能是 single 或 random")
-    logger.info("[multi_run] 本次错峰=%.0fs（区间 %.0f~%.0fs）跑区策略=%s",
-                gap, gap_min, gap_max, "随机" if area_mode == "random" else "单跑区")
+    gap = float(gap) if gap is not None else float(random.randint(int(round(gap_min)), int(round(gap_max))))
+    logger.info("[multi_run] 错峰区间=%.0f~%.0fs（每账号独立随机，首个间隔 %.0fs）跑区策略=%s",
+                gap_min, gap_max, gap, "随机" if area_mode == "random" else "单跑区")
     wanted_area = (req.ra_name or "").strip()
     items: list[dict] = []
 
@@ -939,6 +946,10 @@ async def api_multi_run(req: MultiRunRequest):
                 stride_range_m=req.stride_range_m,
                 style=req.style,
                 face_profile=str(session.get("face_profile") or ""),
+                # 只有"所有账号跑同一个跑区"时，勾选的轨迹才对每个账号都成立；
+                # 随机跑区模式下各账号跑区不同，传了反而会撞到没有这条轨迹的跑区。
+                track_files=([str(n).strip() for n in req.track_files if str(n).strip()] or None)
+                if area_mode == "single" else None,
                 vary_metrics=bool(req.vary_metrics),
                 metric_slot=idx,
                 metric_total=len(ids),
@@ -952,9 +963,17 @@ async def api_multi_run(req: MultiRunRequest):
     if valid:
         # 快速/慢速都先创建后台任务并设置延迟，立即把 task_id 交给前端轮询；
         # 快速任务只是单个任务执行得快，不再阻塞整个批次。
+        elapsed = 0.0
         for delay_idx, it in enumerate(valid):
             it["_req"].defer = bool(req.fast)
-            it["_req"].start_delay_s = float(delay_idx) * gap
+            # 每个账号独立抽一个间隔，再累计到当前账号；不再使用 delay_idx * 同一个 gap 的等差数列。
+            if delay_idx == 0:
+                interval = 0.0
+            else:
+                # gap_seconds 显式固定时保持兼容；区间模式下每个账号独立抽样。
+                interval = float(gap) if req.gap_seconds is not None else float(random.randint(int(round(gap_min)), int(round(gap_max))))
+            elapsed += interval
+            it["_req"].start_delay_s = elapsed
             try:
                 result = await api_yun_run(it["_req"])
                 task_id = (result or {}).get("task_id") if isinstance(result, dict) else ""
@@ -1421,18 +1440,6 @@ def _resolve_face_file(user: str, school_id, face_base64, face_image_path, persi
     raise AppError("必须提供 face_base64 照片内容")
 
 
-def _safe_track_stem(text: str, fallback: str = "轨迹") -> str:
-    """把轨迹名称变成安全的文件名主干（不含 .json）。"""
-    s = str(text or "").strip()
-    if s.casefold().endswith(".json"):
-        s = s[:-5]
-    s = "".join(
-        c for c in s
-        if ord(c) >= 32 and c not in '<>:"/\\|?*'
-    ).strip().strip(". ")
-    return (s[:80].rstrip(". ") or fallback)
-
-
 async def api_track_upload(req: TrackUploadRequest):
     from pathlib import Path
 
@@ -1458,46 +1465,51 @@ async def api_track_upload(req: TrackUploadRequest):
     school_code = req.school_code.strip()
     if not ra_name or not school_code:
         raise AppError("school_code / ra_name 不能为空")
-    # 写入文件保留“共享场地名”前缀，跑步时仍能按跑区找到它；
-    # 但绘制页的读取/覆盖不再按跑区过滤，目录下所有 .json 都可管理。
-    file_area_name = _safe_track_stem(
-        track_gen.shared_area_name(ra_name) or ra_name, "轨迹"
-    )
+    # 写入文件也归一为共享场地名；界面传的年级/性别只用于上报，不再落到轨迹文件名。
+    file_area_name = track_gen.shared_area_name(ra_name)
     tracks_dir = Path(__file__).resolve().parent / "data" / "tracks" / school_code
     tracks_dir.mkdir(parents=True, exist_ok=True)
 
-    existing = sorted(
-        (
-            p for p in tracks_dir.iterdir()
-            if p.is_file() and p.suffix.lower() == ".json"
-        ),
-        key=lambda p: p.name.casefold(),
-    )
+    existing = []
+    try:
+        existing = track_gen.choose_json_files_by_ra_name(ra_name, str(tracks_dir), strict=True)
+    except (FileNotFoundError, ValueError):
+        existing = []
 
     if req.overwrite and existing:
-        # 选中的文件名优先；不再要求它属于当前跑区。
+        # 界面明确指定当前轨迹时，只覆盖当前选中的这一条；空则保留旧行为覆盖第一条。
         target = None
         if req.overwrite_file:
             safe_name = str(req.overwrite_file).strip()
-            if safe_name.casefold().endswith(".json"):
-                safe_name = safe_name[:-5]
             if not safe_name or safe_name in (".", "..") or any(c in safe_name for c in ("/", "\\")):
                 raise AppError("要覆盖的轨迹文件名不合法")
             for path in existing:
-                if path.stem.casefold() == safe_name.casefold():
-                    target = path
+                if Path(path).stem == safe_name:
+                    target = Path(path)
                     break
             if target is None:
-                raise AppError(f"要覆盖的轨迹文件 {safe_name}.json 不存在，请重新选择轨迹")
+                raise AppError("要覆盖的当前轨迹不存在，请重新选择轨迹")
         else:
-            target = existing[0]
+            target = Path(existing[0])
     else:
         base = tracks_dir / f"{file_area_name}.json"
         if not base.exists():
             target = base
         else:
-            label = _safe_track_stem(req.track_label or "", "")
+            label = track_gen.shared_area_name((req.track_label or "").strip())
             if label and label.casefold() not in {ra_name.casefold(), file_area_name.casefold()}:
+                for ch in ("/", "\\"):
+                    if ch in label:
+                        raise AppError("轨迹名称不能含路径分隔符")
+                label = "".join(
+                    c for c in label
+                    if ord(c) >= 32 and c not in '<>:"|?*'
+                ).strip()[:40].strip(". ")
+                if not label:
+                    label = ""
+            else:
+                label = ""
+            if label:
                 stem = f"{file_area_name}__{label}"
                 target = tracks_dir / f"{stem}.json"
                 n = 2
@@ -1512,15 +1524,16 @@ async def api_track_upload(req: TrackUploadRequest):
 
     target.write_text(_json.dumps(cleaned, ensure_ascii=False), encoding="utf-8")
 
-    all_files = [
-        p.stem for p in sorted(
-            (
-                p for p in tracks_dir.iterdir()
-                if p.is_file() and p.suffix.lower() == ".json"
-            ),
-            key=lambda p: p.name.casefold(),
-        )
-    ] or [target.stem]
+    all_files = []
+    try:
+        all_files = [
+            Path(p).stem
+            for p in track_gen.choose_json_files_by_ra_name(
+                ra_name, str(tracks_dir), strict=True
+            )
+        ]
+    except (FileNotFoundError, ValueError):
+        all_files = [target.stem]
 
     logger.info(
         "[/track/upload] school=%s ra=%s label=%s points=%d -> %s（该跑区共 %d 条）",

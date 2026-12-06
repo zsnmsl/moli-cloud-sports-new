@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import services
 from services import AppError
 import track_gen
+import track_tags
 
 ROOT = Path(__file__).resolve().parent
 
@@ -242,59 +243,76 @@ async def track_status(school_code: str, ra_names: list[str]) -> dict[str, Any]:
     return {"checked": checked, "missing": missing}
 
 
-def _track_json_files(tracks_dir: Path) -> list[Path]:
-    """轨迹目录下的所有 JSON 文件；不按跑区名筛选，文件名就是轨迹标识。"""
-    if not tracks_dir.is_dir():
-        return []
-    try:
-        return sorted(
-            (
-                p for p in tracks_dir.iterdir()
-                if p.is_file() and p.suffix.lower() == ".json"
-            ),
-            key=lambda p: p.name.casefold(),
-        )
-    except OSError:
-        return []
-
-
 async def track_query(school_code: str, ra_name: str = "", file: str = "") -> dict[str, Any]:
-    """列出学校轨迹目录里的全部 JSON，并返回指定文件（或第一条）的点。
+    """列出学校轨迹目录里的全部 .json（不按跑区名筛选），并返回指定文件的点。
 
-    绘制页不再要求轨迹文件名匹配某个跑区：目录里的每个 ``.json`` 都是
-    一条独立轨迹，直接按文件名区分。
+    ``selected`` 是界面勾选过、跑步时实际会用到的那几条。
     """
     school_code = _check_path_part("school_code", school_code)
-    # ra_name 保留在参数里兼容旧调用；当前查询不再用它过滤文件。
     if ra_name:
-        _check_path_part("ra_name", ra_name)
+        _check_path_part("ra_name", ra_name)   # 仅为兼容旧调用，不参与筛选
     file = (file or "").strip()
     if file:
         file = _check_path_part("file", file)
         if file.casefold().endswith(".json"):
             file = file[:-5]
     tracks_dir = ROOT / "data" / "tracks" / school_code
-    paths = _track_json_files(tracks_dir)
+    paths = track_gen.list_all_json_files(str(tracks_dir)) if tracks_dir.is_dir() else []
     if not paths:
-        return {"found": False, "files": [], "count": 0, "message": "轨迹目录暂无 .json 文件，请去录入"}
+        return {"found": False, "files": [], "count": 0, "selected": [],
+                "message": "轨迹目录暂无 .json 文件，请去录入"}
+    selected = track_tags.selected(school_code, ra_name)
     if file:
-        matches = [p for p in paths if p.stem.casefold() == file.casefold()]
+        matches = [p for p in paths if Path(p).stem.casefold() == file.casefold()]
         if not matches:
             raise AppError(f"轨迹文件 {file}.json 不存在")
         path = matches[0]
     else:
-        path = paths[0]
-    try:
-        points = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        points = []
-    files = [p.stem for p in paths]
+        # 全局池允许手动跨场地勾选；但默认不要总是取排序第一条（北操场），
+        # 优先用当前跑区已勾选的第一条，其次找同名场地文件，最后才留空。
+        picked = [p for p in paths if Path(p).stem in selected]
+        path = picked[0] if picked else None
+        if path is None:
+            area_key = track_gen.shared_area_name(ra_name).strip().casefold()
+            if area_key:
+                for candidate in paths:
+                    stem = Path(candidate).stem.casefold()
+                    if stem == area_key or stem.startswith(area_key + "__"):
+                        path = candidate
+                        break
+    points = []
+    if path is not None:
+        try:
+            points = json.loads(Path(path).read_text(encoding="utf-8"))
+        except Exception:
+            points = []
+    files = [Path(p).stem for p in paths]
     return {
         "found": True,
-        "path": str(path),
-        "file": path.stem,
+        "path": str(path) if path is not None else "",
+        "file": Path(path).stem if path is not None else "",
         "files": files,
         "count": len(files),
+        "selected": selected,
         "points": points,
         "message": f"轨迹目录共 {len(files)} 条轨迹，按文件名区分",
     }
+
+
+async def track_select(school_code: str, ra_name: str, files: Any = None) -> dict[str, Any]:
+    """保存**某个跑区**的轨迹勾选：这个跑区以后只在勾的这几条里随机。
+
+    勾选按跑区分开记，北操场勾的不会带到南操场；空数组=该跑区退回整个目录。
+    """
+    school_code = _check_path_part("school_code", school_code)
+    ra_name = _check_path_part("ra_name", ra_name)
+    if files is None:
+        files = []
+    if not isinstance(files, (list, tuple)):
+        raise AppError("files 必须是数组")
+    tracks_dir = ROOT / "data" / "tracks" / school_code
+    chosen = track_tags.set_selected(school_code, ra_name, [str(f) for f in files], tracks_dir)
+    return {"school_code": school_code, "ra_name": ra_name, "selected": chosen,
+            "pool": track_tags.pool(tracks_dir)}
+
+

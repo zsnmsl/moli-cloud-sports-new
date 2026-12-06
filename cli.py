@@ -224,7 +224,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--distance", type=int, required=True, help="目标距离（米，≤5000）")
     p.add_argument("--ra-name", default="", help="跑区名称，默认取登录时首个跑区")
     p.add_argument("--fast", action="store_true", help="快速模式：同步完成，不真实等待")
-    p.add_argument("--face", default="", help="刷脸任务：auto 每次抽查从 data/faces 随机取一张，或指定 jpg 路径（全程用这张）")
+    p.add_argument("--face", default="", help="刷脸任务：auto 按方案轮换取一张（一轮不重复），或指定 jpg 路径（全程用这张）")
     p.add_argument("--pace", default="", help="配速区间 min/km，如 5.5,6.7；不给就用设置里存的")
     p.add_argument("--cadence", default="", help="步频区间 spm，如 145,175；不给就用设置里存的")
     p.add_argument("--stride", default="", help="步幅区间 米，如 0.95,1.12")

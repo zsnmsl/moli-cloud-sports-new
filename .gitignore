@@ -14,6 +14,8 @@ data/plan.json
 data/credentials.json
 data/session.json
 data/*.lock
+# 人脸轮换取片游标（本机状态，不入库）
+data/face_rotation.json
 # 旧的兜底备份（改用 git 之后不再需要）
 _backup_*/
 *.bak

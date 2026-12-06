@@ -498,6 +498,13 @@ class Bridge:
             str(p.get("file", "")),
         ))
 
+    def track_select(self, payload=None):
+        """保存轨迹勾选：勾了哪几条，跑步时就在哪几条里随机。"""
+        p = self._payload(payload)
+        return self._call(api.track_select(
+            str(p.get("school_code", "")), str(p.get("ra_name", "")), p.get("files") or [],
+        ))
+
     def track_status(self, payload=None):
         p = self._payload(payload)
         names = p.get("ra_names") or []

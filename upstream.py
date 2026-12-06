@@ -19,6 +19,7 @@ from requests.adapters import HTTPAdapter
 from gmssl import func, sm2
 from gmssl.sm4 import SM4_DECRYPT, SM4_ENCRYPT, CryptSM4
 
+import face_rotation
 from track_gen import (
     CardPoint,
     RunSplitPayload,
@@ -134,6 +135,7 @@ def requests_headers(uuid: str, device_name: str, token: str = "", host: str = "
     """
     utc = str(int(time.time()))
     request_uuid = str(_uuid.uuid4()).upper()
+    # 签名/UA/版本是平台协议字段，保持原实现；不做随机化。
     sign_raw = f"platform=android&utc={utc}&uuid={request_uuid}&appsecret=0h1UIfMDSc7piesRINRXXfkE"
     return {
         "token": token,
@@ -163,7 +165,15 @@ async def creat_request_async(
     *,
     max_retries: int = 3,
     base_backoff: float = 1.0,
+    retry_writes: bool = False,
 ) -> str | dict | None:
+    # 默认只重试查询；写接口（run/start、轨迹包、finish、人脸录入/比对）不重试，
+    # 避免平台已收到但响应超时后再次提交造成重复记录。
+    write_paths = ("/run/start", "/run/splitPointCheating", "/run/isStandard",
+                   "/run/finish", "/run/appFace/runFaceInfo",
+                   "/run/appFace/runFaceInfoComparison")
+    if any(url.rstrip("/").endswith(path) for path in write_paths) and not retry_writes:
+        max_retries = 0
     sm4_key_b64 = generate_sm4()
     sm4_key_bytes = b64decode(sm4_key_b64)
 
@@ -584,6 +594,7 @@ async def yun_run(
     preferred_ra_name: Optional[str] = None,
     face_image_path: Optional[str] = None,
     face_image_paths: Optional[List[str]] = None,
+    track_files: Optional[List[str]] = None,   # 界面勾选的轨迹；空 = 该跑区全部
 ) -> dict | None:
     t0 = time.monotonic()
     logger.info(
@@ -619,8 +630,6 @@ async def yun_run(
     #刷脸
     face_data: Optional[str] = None
     face_fp = "-"
-    face_pool: List[tuple[str, str, str]] = []
-    face_cursor = 0
     run_face_status = item.get("runFaceStatus", "") or ""
     logger.info(
         "[yun_run] 跑区=%s(id=%s) raType=%s runFaceStatus=%s 服务端打卡点=%d raDislikes=%d",
@@ -639,41 +648,13 @@ async def yun_run(
             raise ValueError(
                 "该任务需要刷脸(runFaceStatus=Y),必须提供 face_base64(人脸照片Base64)"
             )
-        # 每次跑步独立打乱人脸池；按图片内容去重，避免同一张照片换个文件名
-        # 仍然重复上报。跑前录入和跑中每次抽查各取一张未用过的照片。
-        seen_fps: set[str] = set()
-        for path in paths:
-            try:
-                data = file_to_base64(path)
-            except OSError as exc:
-                logger.warning("[yun_run] [人脸] 读取失败 %s：%s", path, exc)
-                continue
-            data_fp = hashlib.md5(data.encode("ascii")).hexdigest()
-            if data_fp in seen_fps:
-                logger.info("[yun_run] [人脸] 跳过重复照片 %s（指纹=%s）",
-                            os.path.basename(path), data_fp[:8])
-                continue
-            seen_fps.add(data_fp)
-            face_pool.append((path, data, data_fp))
-        if not face_pool:
-            raise ValueError("该任务需要刷脸，但人脸方案里没有可读取的照片")
-        random.shuffle(face_pool)
-
         def pick_face_data() -> str:
-            nonlocal face_cursor
-            if face_cursor >= len(face_pool):
-                raise ValueError(
-                    f"本次跑步已用完 {len(face_pool)} 张不重复人脸照片；"
-                    "为避免服务端按图片 MD5 判定重复，已停止上报。请在人脸方案里多添加几张照片"
-                )
-            chosen_path, chosen_data, chosen_fp = face_pool[face_cursor]
-            face_cursor += 1
-            logger.info(
-                "[yun_run] [人脸] 第%d/%d张 %s（指纹=%s，剩余%d张）",
-                face_cursor, len(face_pool), os.path.basename(chosen_path),
-                chosen_fp[:8], len(face_pool) - face_cursor,
-            )
-            return chosen_data
+            # 轮换取片（face_rotation）：本轮没用过的里随机取，连着两次不会是同一张，
+            # 一轮走完才回到开头；状态落盘所以换账号/重启都接着轮。
+            chosen, used, total = face_rotation.pick_detail(paths, account_key=f"{school_code}:{user}")
+            logger.info("[yun_run] [人脸] 本次取 %s（本机共 %d 张，本轮已用 %d 张）",
+                        os.path.basename(chosen), total, used)
+            return file_to_base64(chosen)
 
         face_data = pick_face_data()
         face_fp = hashlib.md5(face_data.encode("ascii")).hexdigest()[:8]
@@ -736,9 +717,13 @@ async def yun_run(
         variant_key=f"{school_code}:{user}",
         # 跑区围栏：有就把走线收在圈内，没有则按"离原轨迹 12 米"兜底
         fence=ra_run_area or "",
+        # 界面勾选的轨迹（同一跑区多条时只在这几条里抽）；空 = 无可用轨迹
+        track_files=track_files,
     )
     if stride_range is not None:
         gen_kwargs["stride_range"] = stride_range
+    logger.info("[yun_run] [轨迹] 跑区=%s 勾选=%s", ra_name,
+                "、".join(track_files) if track_files else "未勾选")
     generate_run_data_list = await asyncio.to_thread(generate_run_data, **gen_kwargs)
     logger.info(
         "[yun_run] 拟真参数 配速=%s 步频=%s 步幅=%s 风格=%s",
@@ -749,15 +734,6 @@ async def yun_run(
     # randomList 抽查点为公里数，累计里程越过时触发（真机 SportRunMapActivity.W1 判断 window*1000 与米数）
     pending_checks = sorted(float(t) for t in random_list) if random_list else []
     check_idx = 0
-    if face_data is not None:
-        required_face_photos = 1 + len(pending_checks)   # 跑前录入 + 每次抽查
-        if len(face_pool) < required_face_photos:
-            raise ValueError(
-                f"本次跑步需要 {required_face_photos} 张不同的人脸照片"
-                f"（跑前 1 张 + 抽查 {len(pending_checks)} 张），"
-                f"当前人脸方案只有 {len(face_pool)} 张不重复照片；"
-                "为避免同一张照片被服务端按 MD5 判定重复，请补充照片后重跑"
-            )
     last_check_ts = 0.0
     total = len(generate_run_data_list)
     plan_seconds = sum(int(p["times"]) for p in generate_run_data_list)

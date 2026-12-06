@@ -314,6 +314,35 @@ def rotate_closed_route(points: Sequence[GPSPoint], offset: int) -> List[GPSPoin
     return rotated
 
 
+def pick_tracks_by_names(paths: List[str], wanted: Any, ra_name: str) -> List[str]:
+    """按界面勾选的一组轨迹名挑出对应文件（不带 .json 也能匹配）。
+
+    一个跑区（南操场/北操场）可以存多条轨迹，界面里勾哪几条，本次就在这几条里
+    随机抽；名字对不上时报错并列出该跑区实际可选的轨迹，而不是悄悄换成别的跑区。
+    """
+    if isinstance(wanted, str):
+        names = [wanted]
+    else:
+        names = [str(n or "") for n in (wanted or [])]
+    names = [n.strip() for n in names if n.strip()]
+    if not names:
+        return list(paths)
+    by_stem = {Path(p).stem.casefold(): p for p in paths}
+    picked: List[str] = []
+    missing: List[str] = []
+    for name in names:
+        key = Path(name).stem.casefold()
+        path = by_stem.get(key)
+        if path is None:
+            missing.append(name)
+        elif path not in picked:
+            picked.append(path)
+    if missing:
+        avail = "、".join(Path(p).stem for p in paths) or "无"
+        raise ValueError(f"跑区「{ra_name}」没有这些轨迹：{'、'.join(missing)}，可选：{avail}")
+    return picked
+
+
 def shared_area_name(ra_name: str) -> str:
     """只按场地共享轨迹：去掉年级/性别前缀，保留南操场/北操场等场地名。"""
     name = str(ra_name or "").strip()
@@ -337,15 +366,8 @@ def _track_file_matches_area(file_name: str, ra_name: str) -> bool:
     return stem == area or stem.startswith(area + "__")
 
 
-def choose_json_files_by_ra_name(ra_name: str, json_dir: str, strict: bool = False) -> List[str]:
-    """返回某个跑区下全部匹配的轨迹文件（按文件名排序）。
-
-    同一个场地可以有多条轨迹：``南操场.json``、``南操场__2.json``、
-    ``南操场__备用.json`` 都会被识别。年级/性别不同但场地相同的跑区共用这些文件。
-
-    strict=True 时只认专属文件，不落到 ``通用.json`` / ``default.json``，
-    用于保存/统计当前跑区自己的多条轨迹。
-    """
+def list_all_json_files(json_dir: str) -> List[str]:
+    """轨迹目录下全部 .json 文件（不按跑区名筛选，名字就是唯一标识）。"""
     if not os.path.isdir(json_dir):
         raise FileNotFoundError(f"轨迹目录不存在: {json_dir}，请为该学校配置轨迹文件")
     files = sorted(
@@ -358,35 +380,16 @@ def choose_json_files_by_ra_name(ra_name: str, json_dir: str, strict: bool = Fal
     )
     if not files:
         raise FileNotFoundError(f"轨迹目录为空: {json_dir}")
+    return [os.path.join(json_dir, f) for f in files]
 
-    exact_matches = [f for f in files if _track_file_matches_area(f, ra_name)]
-    if exact_matches:
-        return [os.path.join(json_dir, f) for f in exact_matches]
-    if strict:
-        raise FileNotFoundError(f"跑区没有专属轨迹文件: {ra_name}，目录: {json_dir}")
 
-    normalized_ra_name = ra_name.strip().casefold()
-    contained_matches = [
-        f for f in files
-        if Path(f).stem.casefold() in normalized_ra_name
-    ]
-    if contained_matches:
-        longest_length = max(len(Path(f).stem) for f in contained_matches)
-        longest_matches = [
-            f for f in contained_matches
-            if len(Path(f).stem) == longest_length
-        ]
-        if len(longest_matches) == 1:
-            return [os.path.join(json_dir, longest_matches[0])]
-        raise ValueError(
-            f"跑区名称匹配到多个轨迹文件: {ra_name} -> {longest_matches}"
-        )
-    for fallback in ("通用.json", "default.json"):
-        if fallback in files:
-            return [os.path.join(json_dir, fallback)]
-    raise FileNotFoundError(
-        f"未找到与跑区名称匹配的轨迹文件: {ra_name}，目录: {json_dir}"
-    )
+def choose_json_files_by_ra_name(ra_name: str, json_dir: str, strict: bool = False) -> List[str]:
+    """整个轨迹目录都算候选：目录里每个 .json 都是一条轨迹，不按跑区名筛选。
+
+    用哪几条由界面勾选（``track_tags``）决定，没勾选就是无可用轨迹。
+    ra_name / strict 只为兼容旧调用点保留。
+    """
+    return list_all_json_files(json_dir)
 
 
 def load_track_points_from_json(json_path: str) -> List[GPSPoint]:
@@ -2795,6 +2798,7 @@ def generate_track_points(
     cadence_range_spm: Tuple[float, float] = DEFAULT_CADENCE_RANGE_SPM,
     fence: Any = None,
     variant_key: str = "",
+    track_files: Optional[List[str]] = None,   # 界面勾选的轨迹（空 = 无可用轨迹）
 ) -> List[TrackPoint]:
     if point_interval_s != DEFAULT_POINT_INTERVAL_S:
         raise ValueError(
@@ -2812,12 +2816,12 @@ def generate_track_points(
     validate_range_tuple("cadence_range_spm", cadence_range_spm)
     fence_points = parse_fence(fence)          # 没有围栏就是空列表，按米数兜底
 
-    try:
-        json_paths = choose_json_files_by_ra_name(ra_name, json_dir, strict=True)
-    except FileNotFoundError:
-        # 没有专属轨迹时才退回旧的“通用/default”兜底
-        json_paths = choose_json_files_by_ra_name(ra_name, json_dir)
+    json_paths = list_all_json_files(json_dir)
     random_source = random.Random(random_seed)
+    # 界面上勾了一组轨迹就只在这组里抽（南北操场各存多条时就靠这个）；
+    # 一条没勾=没有可用轨迹。
+    if track_files:
+        json_paths = pick_tracks_by_names(json_paths, track_files, ra_name)
     json_path = random_source.choice(json_paths)
 
     # ① 这个文件要是"真机录制的轨迹"（pointsList），直接回放，不重新造线
@@ -3246,6 +3250,7 @@ def build_split_payload(
             speed_str = f"{max(0.0, min(45.0, 3.6 * dm / dt)):.2f}" if dt > 0 and dm > 0 else "0.0"
         prev_mileage, prev_time = mileage, when
         card_point_list.append({
+            # 这些字段是平台协议常量，不做随机化；随机化可能直接破坏提交。
             "isFence": "Y",
             "isMock": False,
             "point": f"{p['longitude']},{p['latitude']}",
@@ -3283,6 +3288,7 @@ def build_split_payload(
         "cardPointList": card_point_list,
         "crsRunRecordId": crs_run_record_id,
         "mileage": mileage,
+        # 平台协议字段保持原协议值，不擅自随机化。
         "orientationNum": 0,
         "runSteps": run_steps,
         "schoolId": school_id,
@@ -3527,6 +3533,7 @@ def generate_run_data(
     style: Optional[Dict[str, Any]] = None,
     fence: Any = None,
     variant_key: str = "",
+    track_files: Optional[List[str]] = None,   # 界面勾选的轨迹；空 = 无可用轨迹
 ) -> List[RunSplitPayload]:
     if not json_dir:
         if not isinstance(school_id, str) or not school_id.strip():
@@ -3569,6 +3576,7 @@ def generate_run_data(
         cadence_range_spm=cadence_range_spm,
         fence=fence,
         variant_key=variant_key,
+        track_files=track_files,
     )
 
     chunks = split_track_points(track_points, chunk_size=chunk_size)
