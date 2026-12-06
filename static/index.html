@@ -292,7 +292,7 @@ body.dark .track-switch-select option{background:#111111!important;color:#f2f2f2
 .point-menu{position:fixed;z-index:400;min-width:118px;padding:5px;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 26px rgba(0,0,0,.22)}
 .point-menu button{width:100%;border:0;background:transparent;border-radius:7px;padding:9px 12px;text-align:left;color:var(--err);font:700 12px var(--font-ui);cursor:pointer}
 .point-menu button:hover{background:var(--bg2)}
-.dr-health-dot{width:20px;height:20px;border-radius:50%;background:#e11d48;border:3px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.4);animation:drPulse 1.35s ease-out infinite}
+.dr-health-dot{width:22px;height:22px;border-radius:50%;background:rgba(225,29,72,.16);border:3px solid #e11d48;outline:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.4);animation:drPulse 1.35s ease-out infinite}
 @keyframes drPulse{0%{box-shadow:0 0 0 0 rgba(225,29,72,.72)}70%{box-shadow:0 0 0 12px rgba(225,29,72,0)}100%{box-shadow:0 0 0 0 rgba(225,29,72,0)}}
 
 /* ── App 模式 ── */
@@ -1042,7 +1042,7 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
           <details class="app-card set-acc" id="acc-draw">
             <summary><span class="v-label">跑区轨迹绘制</span><i class="acc-chev">▾</i></summary>
             <div class="acc-body">
-            <div class="set-info" id="draw-state" style="border:0;padding:6px 0 0">选择跑区后在地图上逐点绘制轨迹并保存</div>
+            <div class="set-info" id="draw-state" style="border:0;padding:6px 0 0">轨迹目录里的 .json 文件会全部列出，用文件名区分</div>
             <button class="m-btn sm gold" id="btn-open-draw" style="width:100%;margin-top:4px">进入绘制</button>
             </div>
           </details>
@@ -1182,7 +1182,7 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
             <button class="m-btn sm gold" id="btn-dr-check">校验</button>
           </div>
           <button class="m-btn sm" id="btn-dr-save" disabled style="width:100%">保存轨迹（选中已有=覆盖，＋新建=新增）</button>
-          <p class="task-note" id="dr-note">同一跑区可以保存多条轨迹；每次跑步随机选一条，起点也会从这条轨迹里随机取。</p>
+          <p class="task-note" id="dr-note">轨迹目录里的 .json 会全部列在下拉框里，用文件名区分；选中已有轨迹保存会覆盖该文件。</p>
           <div class="point-menu" id="dr-point-menu" hidden>
             <button type="button" id="dr-point-delete">删除该点</button>
           </div>
@@ -1263,7 +1263,7 @@ let relogged=false;
 let dtMap=null,drMap=null;
 let dtOverlays=[],drFenceOverlays=[];
 let drPoints=[],drMarkers=[],drLine=null,drFence=[],drCps=[],drDrawing=false,drChecked=false;
-let drHealthMarkers=[],drHealthDefects=[],drDirty=false,drCurrentTrack='',drMenuIndex=-1,drTrackQuerySerial=0;
+let drHealthMarkers=[],drHealthDefects=[],drDirty=false,drCurrentTrack='',drMenuIndex=-1,drTrackQuerySerial=0,drHealthQuerySerial=0;
 
 const bridgeApi=()=>(window.pywebview&&window.pywebview.api)?window.pywebview.api:null;
 async function call(name,args={}){
@@ -2312,16 +2312,29 @@ function nearestDrPointIndex(lng,lat){
 function renderDrHealthMarkers(){
   if(!drMap)return;
   drClearHealthMarkers();
+  const seen=new Set();
   drHealthMarkers=drHealthDefects.slice(0,100).map(d=>{
-    const lon=Number(d.lon),lat=Number(d.lat);
+    let lon=Number(d.lon),lat=Number(d.lat);
     if(!Number.isFinite(lon)||!Number.isFinite(lat))return null;
+    // 收束点后端给的是两段之间的中点；红圈要落在实际轨迹点上，
+    // 否则用户右键删除时对不上“最近的点”。
+    let idx=nearestDrPointIndex(lon,lat);
+    if(idx>=0){
+      if(seen.has(idx))return null;   // 同一轨迹点只保留一个红圈
+      seen.add(idx);
+      lon=drPoints[idx][0];lat=drPoints[idx][1];
+    }
+    const gap=Number(d.gap_m);
+    const title=Number.isFinite(gap)
+      ? `收束点：两侧约 ${gap.toFixed(2)} 米，右键删除该轨迹点`
+      : '收束点：右键删除最近的轨迹点';
     const m=mkMarker({
       position:[lon,lat],
-      content:'<div class="dr-health-dot" title="收束点：右键可删除最近的轨迹点"></div>',
-      offset:{x:-10,y:-10},bubble:true,
+      content:`<div class="dr-health-dot" title="${title}"></div>`,
+      offset:{x:-11,y:-11},bubble:true,
       onContextMenu:(x,y)=>{
-        const idx=nearestDrPointIndex(lon,lat);
-        if(idx>=0)showDrPointMenu(idx,x,y);
+        const target=idx>=0?idx:nearestDrPointIndex(lon,lat);
+        if(target>=0)showDrPointMenu(target,x,y);
       },
     });
     drMap.add(m);return m;
@@ -2329,8 +2342,10 @@ function renderDrHealthMarkers(){
 }
 async function refreshRouteHealth(){
   const box=$('draw-health'); if(!box)return;
+  const serial=++drHealthQuerySerial;
   try{
     const r=await call('route_health',{});
+    if(serial!==drHealthQuerySerial)return;   // 旧请求不能覆盖当前轨迹的红圈
     const all=(r&&r.tracks)||[];
     const school=String(session?.school_code||'');
     const area=(session?.run_areas||[])[Number($('dr-area')?.value)];
@@ -2357,9 +2372,12 @@ async function refreshRouteHealth(){
     const more=bad.length>1?'（另有 '+(bad.length-1)+' 条）':'';
     box.hidden=false;
     box.textContent='\u26a0 '+first.school+'/'+first.name+' 在 ('+d.lon+', '+d.lat+') 处两侧只隔 '+d.gap_m
-      +' 米，模拟时几条轨迹会在那里挤成一束；地图上的红点是收束点，可右键删除最近的轨迹点'+more;
+      +' 米，模拟时几条轨迹会在那里挤成一束；地图上的红圈会落在实际轨迹点上，可右键删除该点'+more;
     renderDrHealthMarkers();
-  }catch(e){box.hidden=true;drClearHealthMarkers();}
+  }catch(e){
+    if(serial!==drHealthQuerySerial)return;
+    box.hidden=true;drClearHealthMarkers();
+  }
 }
 
 const RING_C=326;                       // 圆环周长（r=52 的 2πr），和 CSS 里的 dasharray 一致
@@ -3216,11 +3234,10 @@ function syncTrackSelectLabel(){
   if(sel&&label)label.textContent=sel.selectedOptions&&sel.selectedOptions[0]?sel.selectedOptions[0].text:'＋ 新建轨迹';
 }
 async function queryTrack(file=''){
-  const a=(session?.run_areas||[])[Number($('dr-area').value)];if(!a)return;
   const querySerial=++drTrackQuerySerial;
   const hint=$('draw-tracks-hint');if(hint)hint.hidden=true;
   try{
-    const q=await call('track_query',{school_code:session.school_code,ra_name:a.raName||'',file:file||''});
+    const q=await call('track_query',{school_code:session.school_code,ra_name:'',file:file||''});
     // 快速切换跑区/轨迹时，旧响应不得覆盖当前下拉和地图。
     if(querySerial!==drTrackQuerySerial)return;
     const files=Array.isArray(q.files)?q.files:[];
@@ -3234,18 +3251,18 @@ async function queryTrack(file=''){
     const chosen=file||(autoFirst?q.file:drCurrentTrack);
     if(sel)sel.value=files.includes(chosen)?chosen:'';
     syncTrackSelectLabel();
-    $('draw-found').textContent=q.found?('已有 '+count+' 条'):'暂无轨迹';
+    $('draw-found').textContent=q.found?('目录 '+count+' 条'):'暂无轨迹';
     $('draw-found').className='pill '+(q.found?'ok':'gold');
     if(hint){
       hint.hidden=!q.found;
       if(q.found){
         const shown=files.slice(0,8).join('、')+(files.length>8?' …':'');
-        hint.textContent=`该跑区共 ${count} 条轨迹${shown?'：'+shown:''}；每次跑步随机选一条，起点也从轨迹里随机取。`;
+        hint.textContent=`轨迹目录共 ${count} 个 .json 文件${shown?'：'+shown:''}；下拉框按文件名区分，不再要求文件名匹配跑区。`;
       }
     }
     $('draw-state').textContent=q.found
-      ? `该跑区已有 ${count} 条轨迹，每次跑步随机选一条`
-      : '该跑区暂无轨迹，可进入绘制';
+      ? `轨迹目录已有 ${count} 条，按文件名区分`
+      : '轨迹目录暂无轨迹，可直接新建';
     if(q.found&&chosen&&(file||autoFirst)){
       drReset();
       const pts=Array.isArray(q.points)?q.points:[];
@@ -3254,6 +3271,7 @@ async function queryTrack(file=''){
       $('dr-name').value=chosen;
       $('dr-hud').textContent=pts.length?('已载入轨迹 '+chosen+' · '+drPoints.length+' 个点'):('轨迹 '+chosen+' 为空');
       $('dr-hud').scrollIntoView({block:'nearest'});
+      if(drMarkers.length&&drMap)drMap.setFitView(drMarkers,false,[30,30,30,30]);
     }
     refreshRouteHealth();
   }catch(e){
@@ -3324,14 +3342,13 @@ function drClearHealthMarkers(){
   drHealthMarkers=[];
 }
 function drDropHealthNear(lng,lat){
-  // 删点时只移除离该点最近的一个收束标记，保留其他冲突点。
-  let best=-1,bestD=Infinity;
+  // 红圈已经吸附到实际轨迹点；删除该点时，把吸附到同一位置的冲突一起移除。
   const cos=Math.cos(lat*Math.PI/180);
-  drHealthDefects.forEach((d,i)=>{
-    const dx=(Number(d.lon)-lng)*cos,dy=Number(d.lat)-lat,dist=dx*dx+dy*dy;
-    if(Number.isFinite(dist)&&dist<bestD){bestD=dist;best=i;}
+  drHealthDefects=drHealthDefects.filter(d=>{
+    const dx=(Number(d.lon)-lng)*cos,dy=Number(d.lat)-lat;
+    const dist=dx*dx+dy*dy;
+    return !(Number.isFinite(dist)&&dist<=5e-8);   // 约 13 米内视为同一个点
   });
-  if(best>=0&&bestD<=1.2e-7)drHealthDefects.splice(best,1);
   if(!drHealthDefects.length){drInvalidateHealth();return;}
   renderDrHealthMarkers();
   const box=$('draw-health');
@@ -3341,6 +3358,7 @@ function drDropHealthNear(lng,lat){
   }
 }
 function drInvalidateHealth(){
+  drHealthQuerySerial++;
   drHealthDefects=[];
   drClearHealthMarkers();
   const box=$('draw-health');if(box){box.hidden=true;box.textContent='';}
@@ -3445,7 +3463,7 @@ $('btn-dr-save').addEventListener('click',async()=>{
     const saved=d.message||{};
     const cnt=Number(saved.count)||0;
     note.className='task-note';
-    note.textContent=`保存成功：${saved.file||d.name} · ${d.distance_m} 米`+(cnt?` · 该跑区共 ${cnt} 条轨迹`:'');
+    note.textContent=`保存成功：${saved.file||d.name} · ${d.distance_m} 米`+(cnt?` · 轨迹目录共 ${cnt} 条`:'');
     const currentVersion=drPoints.length+':'+drPoints.map(p=>p[0].toFixed(7)+','+p[1].toFixed(7)).join('|');
     const unchanged=$('dr-area').value===saveArea
       && $('dr-track-select').value===saveTrack

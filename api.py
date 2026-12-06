@@ -242,44 +242,59 @@ async def track_status(school_code: str, ra_names: list[str]) -> dict[str, Any]:
     return {"checked": checked, "missing": missing}
 
 
-async def track_query(school_code: str, ra_name: str, file: str = "") -> dict[str, Any]:
-    """查询某学校某跑区是否已录入轨迹文件，并返回轨迹点供界面载入。"""
+def _track_json_files(tracks_dir: Path) -> list[Path]:
+    """轨迹目录下的所有 JSON 文件；不按跑区名筛选，文件名就是轨迹标识。"""
+    if not tracks_dir.is_dir():
+        return []
+    try:
+        return sorted(
+            (
+                p for p in tracks_dir.iterdir()
+                if p.is_file() and p.suffix.lower() == ".json"
+            ),
+            key=lambda p: p.name.casefold(),
+        )
+    except OSError:
+        return []
+
+
+async def track_query(school_code: str, ra_name: str = "", file: str = "") -> dict[str, Any]:
+    """列出学校轨迹目录里的全部 JSON，并返回指定文件（或第一条）的点。
+
+    绘制页不再要求轨迹文件名匹配某个跑区：目录里的每个 ``.json`` 都是
+    一条独立轨迹，直接按文件名区分。
+    """
     school_code = _check_path_part("school_code", school_code)
-    ra_name = _check_path_part("ra_name", ra_name)
+    # ra_name 保留在参数里兼容旧调用；当前查询不再用它过滤文件。
+    if ra_name:
+        _check_path_part("ra_name", ra_name)
     file = (file or "").strip()
     if file:
         file = _check_path_part("file", file)
+        if file.casefold().endswith(".json"):
+            file = file[:-5]
     tracks_dir = ROOT / "data" / "tracks" / school_code
-    if not tracks_dir.is_dir():
-        return {"found": False, "message": f"学校 {school_code} 暂无任何轨迹，请去录入"}
+    paths = _track_json_files(tracks_dir)
+    if not paths:
+        return {"found": False, "files": [], "count": 0, "message": "轨迹目录暂无 .json 文件，请去录入"}
+    if file:
+        matches = [p for p in paths if p.stem.casefold() == file.casefold()]
+        if not matches:
+            raise AppError(f"轨迹文件 {file}.json 不存在")
+        path = matches[0]
+    else:
+        path = paths[0]
     try:
-        try:
-            paths = track_gen.choose_json_files_by_ra_name(ra_name, str(tracks_dir), strict=True)
-        except FileNotFoundError:
-            # 兼容旧数据：只有“通用/default”轨迹时仍让界面能载入
-            paths = track_gen.choose_json_files_by_ra_name(ra_name, str(tracks_dir))
-        if file:
-            matches = [p for p in paths if Path(p).stem == file]
-            if not matches:
-                raise AppError(f"轨迹 {file} 不存在")
-            path = matches[0]
-        else:
-            path = paths[0]
-        try:
-            points = json.loads(Path(path).read_text(encoding="utf-8"))
-        except Exception:
-            points = []
-        files = [Path(p).stem for p in paths]
-        return {
-            "found": True,
-            "path": str(path),
-            "file": Path(path).stem,
-            "files": files,
-            "count": len(files),
-            "points": points,
-            "message": f"该跑区已有 {len(files)} 条轨迹，跑步时随机选一条",
-        }
-    except FileNotFoundError:
-        return {"found": False, "message": "该跑区暂无轨迹，请去录入"}
-    except ValueError as e:
-        return {"found": False, "message": str(e)}
+        points = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        points = []
+    files = [p.stem for p in paths]
+    return {
+        "found": True,
+        "path": str(path),
+        "file": path.stem,
+        "files": files,
+        "count": len(files),
+        "points": points,
+        "message": f"轨迹目录共 {len(files)} 条轨迹，按文件名区分",
+    }

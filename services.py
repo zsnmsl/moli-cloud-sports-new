@@ -1421,6 +1421,18 @@ def _resolve_face_file(user: str, school_id, face_base64, face_image_path, persi
     raise AppError("必须提供 face_base64 照片内容")
 
 
+def _safe_track_stem(text: str, fallback: str = "轨迹") -> str:
+    """把轨迹名称变成安全的文件名主干（不含 .json）。"""
+    s = str(text or "").strip()
+    if s.casefold().endswith(".json"):
+        s = s[:-5]
+    s = "".join(
+        c for c in s
+        if ord(c) >= 32 and c not in '<>:"/\\|?*'
+    ).strip().strip(". ")
+    return (s[:80].rstrip(". ") or fallback)
+
+
 async def api_track_upload(req: TrackUploadRequest):
     from pathlib import Path
 
@@ -1446,51 +1458,46 @@ async def api_track_upload(req: TrackUploadRequest):
     school_code = req.school_code.strip()
     if not ra_name or not school_code:
         raise AppError("school_code / ra_name 不能为空")
-    # 写入文件也归一为共享场地名；界面传的年级/性别只用于上报，不再落到轨迹文件名。
-    file_area_name = track_gen.shared_area_name(ra_name)
+    # 写入文件保留“共享场地名”前缀，跑步时仍能按跑区找到它；
+    # 但绘制页的读取/覆盖不再按跑区过滤，目录下所有 .json 都可管理。
+    file_area_name = _safe_track_stem(
+        track_gen.shared_area_name(ra_name) or ra_name, "轨迹"
+    )
     tracks_dir = Path(__file__).resolve().parent / "data" / "tracks" / school_code
     tracks_dir.mkdir(parents=True, exist_ok=True)
 
-    existing = []
-    try:
-        existing = track_gen.choose_json_files_by_ra_name(ra_name, str(tracks_dir), strict=True)
-    except (FileNotFoundError, ValueError):
-        existing = []
+    existing = sorted(
+        (
+            p for p in tracks_dir.iterdir()
+            if p.is_file() and p.suffix.lower() == ".json"
+        ),
+        key=lambda p: p.name.casefold(),
+    )
 
     if req.overwrite and existing:
-        # 界面明确指定当前轨迹时，只覆盖当前选中的这一条；空则保留旧行为覆盖第一条。
+        # 选中的文件名优先；不再要求它属于当前跑区。
         target = None
         if req.overwrite_file:
             safe_name = str(req.overwrite_file).strip()
+            if safe_name.casefold().endswith(".json"):
+                safe_name = safe_name[:-5]
             if not safe_name or safe_name in (".", "..") or any(c in safe_name for c in ("/", "\\")):
                 raise AppError("要覆盖的轨迹文件名不合法")
             for path in existing:
-                if Path(path).stem == safe_name:
-                    target = Path(path)
+                if path.stem.casefold() == safe_name.casefold():
+                    target = path
                     break
             if target is None:
-                raise AppError("要覆盖的当前轨迹不存在，请重新选择轨迹")
+                raise AppError(f"要覆盖的轨迹文件 {safe_name}.json 不存在，请重新选择轨迹")
         else:
-            target = Path(existing[0])
+            target = existing[0]
     else:
         base = tracks_dir / f"{file_area_name}.json"
         if not base.exists():
             target = base
         else:
-            label = track_gen.shared_area_name((req.track_label or "").strip())
+            label = _safe_track_stem(req.track_label or "", "")
             if label and label.casefold() not in {ra_name.casefold(), file_area_name.casefold()}:
-                for ch in ("/", "\\"):
-                    if ch in label:
-                        raise AppError("轨迹名称不能含路径分隔符")
-                label = "".join(
-                    c for c in label
-                    if ord(c) >= 32 and c not in '<>:"|?*'
-                ).strip()[:40].strip(". ")
-                if not label:
-                    label = ""
-            else:
-                label = ""
-            if label:
                 stem = f"{file_area_name}__{label}"
                 target = tracks_dir / f"{stem}.json"
                 n = 2
@@ -1505,16 +1512,15 @@ async def api_track_upload(req: TrackUploadRequest):
 
     target.write_text(_json.dumps(cleaned, ensure_ascii=False), encoding="utf-8")
 
-    all_files = []
-    try:
-        all_files = [
-            Path(p).stem
-            for p in track_gen.choose_json_files_by_ra_name(
-                ra_name, str(tracks_dir), strict=True
-            )
-        ]
-    except (FileNotFoundError, ValueError):
-        all_files = [target.stem]
+    all_files = [
+        p.stem for p in sorted(
+            (
+                p for p in tracks_dir.iterdir()
+                if p.is_file() and p.suffix.lower() == ".json"
+            ),
+            key=lambda p: p.name.casefold(),
+        )
+    ] or [target.stem]
 
     logger.info(
         "[/track/upload] school=%s ra=%s label=%s points=%d -> %s（该跑区共 %d 条）",
