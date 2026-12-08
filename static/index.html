@@ -830,12 +830,6 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
 .daily-run-state.done{color:var(--ok)}
 .daily-run-state.done::before{background:var(--ok);opacity:1}
 
-/* ── 顶部备注：与时间/状态同一行，同底对齐 ── */
-.statusbar{position:relative}
-.top-note{position:absolute;left:50%;bottom:6px;transform:translateX(-50%);width:min(180px,48%);height:17px;line-height:17px;border:0;border-bottom:1px dashed var(--line);background:transparent;color:var(--muted);font:700 10px var(--font-ui);text-align:center;padding:0 3px;outline:0;transition:color .15s,border-color .15s}
-.top-note::placeholder{color:var(--muted);opacity:.6}
-.top-note:focus{color:var(--ink);border-color:var(--jade2)}
-.top-note:not(:placeholder-shown){color:var(--ink)}
 </style>
 </head>
 <body>
@@ -852,7 +846,6 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
       <div class="notch"></div>
       <div class="statusbar">
         <span id="sys-clock">--:--</span>
-        <input id="top-note" class="top-note" type="text" maxlength="120" placeholder="备注" aria-label="顶部备注" autocomplete="off">
         <span class="sicons"><i class="conn-dot" id="conn-dot"></i><span id="conn-text">异常</span></span>
       </div>
 
@@ -1314,7 +1307,7 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
 if(location.search.indexOf('mode=app')>=0||location.hash==='#app')document.body.classList.add('app-mode');
 
 const $=id=>document.getElementById(id);
-const LS={session:'moli_mobile_session',acct:'moli_mobile_account',uuid:'moli_uuid',device:'moli_device_name',version:'moli_app_version',cfg:'moli_mobile_settings',sync:'moli_sync_accounts',multi:'moli_multi_enabled',home:'moli_home_run_memory',daily:'moli_daily_run_memory',note:'moli_top_note'};
+const LS={session:'moli_mobile_session',acct:'moli_mobile_account',uuid:'moli_uuid',device:'moli_device_name',version:'moli_app_version',cfg:'moli_mobile_settings',sync:'moli_sync_accounts',multi:'moli_multi_enabled',home:'moli_home_run_memory',daily:'moli_daily_run_memory'};
 
 let cfg={};try{cfg=JSON.parse(localStorage.getItem(LS.cfg)||'{}')||{};}catch(e){}
 let session=null;try{session=JSON.parse(localStorage.getItem(LS.session)||'null');}catch(e){}
@@ -2196,44 +2189,7 @@ $('btn-repo-copy').addEventListener('click',e=>{copyText(REPO);flash(e.currentTa
 function homeMemoryAccount(){
   return session?String(session.school_code||'')+':'+String(session.user||''):'';
 }
-function topNoteKey(){
-  const key=homeMemoryAccount();
-  return key||'__global__';
-}
-function readTopNotes(){
-  try{
-    const raw=localStorage.getItem(LS.note)||'';
-    if(!raw)return {};
-    const v=JSON.parse(raw);
-    if(typeof v==='string'){
-      // 兼容旧版全局备注：迁移到当前账号（登录前则放全局槽）。
-      return {[topNoteKey()]:v};
-    }
-    return v&&typeof v==='object'?v:{};
-  }catch(e){return {};}
-}
-function writeTopNotes(data){
-  try{localStorage.setItem(LS.note,JSON.stringify(data||{}));}catch(e){}
-}
-function loadTopNoteForAccount(){
-  const el=$('top-note');if(!el)return;
-  el.value=String(readTopNotes()[topNoteKey()]||'');
-}
-function initTopNote(){
-  const el=$('top-note');if(!el)return;
-  // 旧版是纯字符串，先迁移成 {账号: 备注}，避免第一次输入丢掉原备注。
-  let stored={};
-  try{
-    const raw=localStorage.getItem(LS.note)||'';
-    if(raw){const v=JSON.parse(raw);stored=typeof v==='string'?{[topNoteKey()]:v}:(v&&typeof v==='object'?v:{});}
-  }catch(e){}
-  writeTopNotes(stored);
-  loadTopNoteForAccount();
-  el.addEventListener('input',()=>{
-    const data=readTopNotes();data[topNoteKey()]=el.value;writeTopNotes(data);
-  });
-}
-initTopNote();
+
 function localDateKey(){
   const d=new Date();
   return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
@@ -2441,7 +2397,6 @@ function applySession(){
   updateFaceHint();
   renderDailyRun();
   syncDailyRun();
-  loadTopNoteForAccount();
   renderFaces();
   refreshFaceCount();
   loadStats();
