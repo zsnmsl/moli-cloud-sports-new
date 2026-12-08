@@ -298,6 +298,15 @@ class Bridge:
                 secure = services.secure_store.save(d["user"], d["school_code"], password)
                 d["credentials"] = secure
             _clear_school_stale(d["school_code"])
+            # 同一账号的登录态和人脸绑定必须一起切换；前端据此同步界面方案。
+            bound = accounts.get_session(key).get("face_profile") or ""
+            available = {str(row.get("name") or "") for row in face_profiles.status().get("profiles", [])}
+            if bound and bound not in available:
+                accounts.set_face_profile(key, "")
+                bound = ""
+            if bound:
+                face_profiles.select_profile(bound)
+            d["face_profile"] = bound
             return d
         except (ValueError, OSError) as e:
             return self._err(str(e))
@@ -345,8 +354,19 @@ class Bridge:
             return self._err(str(e))
 
     # ── 全局人脸方案：切换账号不重置，方案名可自定义 ──
+    def daily_run(self, payload=None):
+        p = self._payload(payload)
+        return services.daily_run_status(str(p.get("school_code") or ""), str(p.get("user") or ""))
+
     def face_profiles_status(self, payload=None):
-        return face_profiles.status()
+        data = face_profiles.status()
+        # 方案已被删除时清理所有账号上的悬空绑定，避免误用全局当前方案。
+        names = {str(row.get("name") or "") for row in data.get("profiles", [])}
+        for row in accounts.list_accounts():
+            bound = str(row.get("face_profile") or "").strip()
+            if bound and bound not in names:
+                accounts.set_face_profile(row["id"], "")
+        return data
 
     def face_profile_add(self, payload=None):
         try:

@@ -4,9 +4,9 @@
 不再按跑区名分配轨迹——``data/tracks/<学校>/`` 下的每个 ``.json`` 都是一条
 独立轨迹；勾了哪几条，跑步时就在哪几条里随机；一条没勾就是没有可用轨迹。
 
-未勾选 = 该跑区没有可用轨迹；勾选结果**按跑区分开记**，存在 ``data/track_selection.json``：
+未勾选 = 该场地没有可用轨迹；勾选结果**按学校+场地共享**，存在 ``data/track_selection.json``：
 ``{"158": {"北操场": ["北操场", "北操场__2"], "南操场": ["南操场"]}}``
-（存文件名，不带 .json）。切到别的跑区只看它自己那份勾选，互不共享。
+（存文件名，不带 .json）。同场地的不同账号共享，北/南操场分开。
 """
 from __future__ import annotations
 
@@ -51,6 +51,19 @@ def _save(data: dict[str, Any]) -> None:
     tmp.replace(SELECTION_PATH)
 
 
+def _area_key(ra_name: Any) -> str:
+    """把跑区名归一到共享场地名，让同场地的不同年级/性别账号共用勾选记忆。"""
+    name = str(ra_name or "").strip()
+    for prefix in (
+        "大一女生跑", "大一男生跑", "大二女生跑", "大二男生跑",
+        "大三女生跑", "大三男生跑", "大四女生跑", "大四男生跑",
+    ):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+            break
+    return name.lstrip("-—_ ：: ").strip() or str(ra_name or "").strip()
+
+
 def _rows(school_code: Any) -> dict[str, list[str]]:
     """该校的 {跑区: [轨迹名]}；旧版是纯数组（不分跑区），读到就当空。"""
     code = str(school_code or "").strip()
@@ -74,14 +87,22 @@ def _rows(school_code: Any) -> dict[str, list[str]]:
 
 
 def selected(school_code: Any, ra_name: Any = "") -> list[str]:
-    """该跑区勾选过的轨迹名（不带后缀）；没勾选返回空列表。
+    """该场地勾选过的轨迹名（不带后缀）；没勾选返回空列表。
 
-    勾选是**按跑区**分开记的：北操场勾的不会带到南操场。
+    勾选按学校+场地共享：同场地的不同年级/性别账号切账号后自动恢复；
+    北操场和南操场仍然分开。旧的精确跑区名记录会兼容读取。
     """
     ra = str(ra_name or "").strip()
     if not ra:
         return []
-    return _rows(school_code).get(ra, [])
+    rows = _rows(school_code)
+    key = _area_key(ra)
+    if key in rows:
+        return rows[key]
+    for old_key, files in rows.items():
+        if _area_key(old_key) == key:
+            return files
+    return []
 
 
 def set_selected(school_code: Any, ra_name: Any, files: Any,
@@ -101,15 +122,19 @@ def set_selected(school_code: Any, ra_name: Any, files: Any,
     if tracks_dir is not None:
         have = {n.casefold() for n in pool(tracks_dir)}
         wanted = [n for n in wanted if n.casefold() in have]
+    key = _area_key(ra)
     with _LOCK:
         data = _load()
         rows = data.get(code)
         if not isinstance(rows, dict):
             rows = {}
+        # 统一写到共享场地 key，并移除旧的精确跑区记录，避免两套记忆并存。
+        for old_key in [k for k in rows if _area_key(k) == key]:
+            rows.pop(old_key, None)
         if wanted:
-            rows[ra] = wanted
+            rows[key] = wanted
         else:
-            rows.pop(ra, None)
+            rows.pop(key, None)
         if rows:
             data[code] = rows
         else:

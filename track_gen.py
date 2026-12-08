@@ -2841,17 +2841,12 @@ def generate_track_points(
     )
     variant_hash = _variant_int(variant_key)
     # 起点每跑一次都重新抽：同一个账号多次提交也不会总从同一个点出发。
-    # 账号标识只负责方向和车道（避免同批账号完全重合），不再固定起点。
+    # 账号标识只负责车道偏移，不再决定顺跑/逆跑；轨迹原方向是什么就按什么跑。
     if resolved_route_mode == "loop":
-        if variant_key and (variant_hash & 1):
-            base_route = reverse_closed_route(base_route)
         base_route = rotate_closed_route(
             base_route,
             random_source.randrange(max(1, len(base_route) - 1)),
         )
-    elif variant_key and (variant_hash & 1):
-        # 折返路线也可以按账号反向跑（从另一头出发）
-        base_route = list(reversed(base_route))
     # 手绘折线 → 平滑曲线：不然模拟轨迹会跟着折角走，像多边形。
     # 过两遍：一遍只是把折角磨圆，粗一点的轨迹（几十个点）看着还是一条带棱的线；
     # 过两遍之后才真的像"沿着弧线跑"。
@@ -2933,16 +2928,9 @@ def generate_track_points(
         movement_cycle_length = route_cumulative[-1] * 2.0
         if len(route_cumulative) > 1:
             # 每一次都从当前选中的轨迹里随机抽一个起点；
-            # 账号标识只决定去程/回程方向，不再固定抽同一个点。
+            # 不按账号翻转去程/回程方向，始终沿轨迹原始方向跑。
             idx = random_source.randrange(len(route_cumulative) - 1)
-            pos = route_cumulative[idx]
-            if variant_key:
-                open_start_phase = (
-                    pos if ((variant_hash >> 1) & 1) == 0
-                    else movement_cycle_length - pos
-                )
-            else:
-                open_start_phase = random_source.choice((pos, movement_cycle_length - pos))
+            open_start_phase = route_cumulative[idx]
 
         # 6s是因为有三秒倒计时加gps还要三秒 最近才想明白 之前没注意
     # 抽人 + 排时间表，最多试 PLAN_SPLIT_ATTEMPTS 次，挑一个"后半程确实更慢"的。

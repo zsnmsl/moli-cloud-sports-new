@@ -656,6 +656,7 @@ body.dark .m-field input,body.dark .m-field select,body.dark .dd-btn,body.dark .
   background:rgba(255,255,255,.9);border:1px solid rgba(255,255,255,.9);
   border-radius:17px;box-shadow:0 18px 45px rgba(30,42,55,.18);
   -webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px);
+  box-sizing:border-box;min-width:0;max-width:100%;
 }
 body.dark .dd-panel{background:rgba(18,22,27,.94);border-color:rgba(255,255,255,.2);box-shadow:0 20px 50px rgba(0,0,0,.5)}
 .m-btn{
@@ -795,6 +796,46 @@ body.dark #multi-area-mode{
   border-color:#2a2a2a!important;-webkit-text-fill-color:#f2f2f2!important;color-scheme:dark;
 }
 body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!important;}
+
+/* ── 全站下拉统一：液态玻璃 + 可滚动列表 ── */
+.dd.glass-native{position:relative;width:100%;min-width:0}
+.dd.glass-native>.dd-btn{width:100%}
+.dd.glass-native.glass-compact{display:inline-block;width:auto;max-width:100%;vertical-align:middle}
+.dd.glass-native.glass-compact>.dd-btn{width:auto;max-width:230px;border:0!important;background:transparent!important;box-shadow:none!important;padding:2px 13px 0 0!important;color:var(--muted);font:600 10px var(--font-ui);text-align:left}
+.dd.glass-native.glass-compact>.dd-btn i{font-size:9px}
+.dd.glass-native.glass-compact .dd-panel{left:0;right:0;width:auto;min-width:0;max-width:100%}
+.dd.glass-native.glass-inline{width:100%;min-width:0}
+.account-sync-row .acc-face .dd.glass-native{flex:1;min-width:0}
+.account-sync-row .acc-face .dd.glass-native>.dd-btn{padding:6px 8px;font:600 11px var(--font-ui);border-radius:9px}
+.dd-list{max-height:240px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:rgba(120,130,135,.55) transparent;scrollbar-gutter:stable;padding-right:2px}
+.dd-list::-webkit-scrollbar{width:9px}
+.dd-list::-webkit-scrollbar-track{background:transparent}
+.dd-list::-webkit-scrollbar-thumb{background:rgba(120,130,135,.5);border-radius:99px;border:2px solid transparent;background-clip:content-box}
+.dd-list::-webkit-scrollbar-thumb:hover{background:rgba(90,100,105,.75);background-clip:content-box}
+#track-multi-panel{max-height:min(320px,55vh)!important;overflow-y:auto!important;scrollbar-width:thin;scrollbar-color:rgba(120,130,135,.55) transparent}
+#track-multi-panel::-webkit-scrollbar{width:9px}
+#track-multi-panel::-webkit-scrollbar-thumb{background:rgba(120,130,135,.5);border-radius:99px;border:2px solid transparent;background-clip:content-box}
+
+.home-selects{display:flex;flex-direction:column;gap:2px;width:100%;max-width:100%;margin-top:5px;align-items:flex-start}
+.home-selects .dd.glass-native.glass-compact,
+.home-selects .dd.glass-native.glass-account{display:block;width:200px;max-width:100%}
+.home-selects .dd.glass-native.glass-compact>.dd-btn,
+.home-selects .dd.glass-native.glass-account>.dd-btn{width:100%;max-width:100%;font-size:9px;line-height:1.45;padding:0 10px 0 0!important}
+.home-selects .dd.glass-native.glass-compact .dd-panel,
+.home-selects .dd.glass-native.glass-account .dd-panel{left:0;right:0;width:100%;min-width:0;max-width:100%}
+.home-selects .dd.glass-native.glass-compact .dd-item,
+.home-selects .dd.glass-native.glass-account .dd-item{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.daily-run-state{display:inline-flex;align-items:center;gap:5px;margin-top:7px;font:700 9.5px var(--font-ui);color:var(--muted);letter-spacing:.02em}
+.daily-run-state::before{content:"";width:5px;height:5px;border-radius:99px;background:currentColor;opacity:.6}
+.daily-run-state.done{color:var(--ok)}
+.daily-run-state.done::before{background:var(--ok);opacity:1}
+
+/* ── 顶部备注：与时间/状态同一行，同底对齐 ── */
+.statusbar{position:relative}
+.top-note{position:absolute;left:50%;bottom:6px;transform:translateX(-50%);width:min(180px,48%);height:17px;line-height:17px;border:0;border-bottom:1px dashed var(--line);background:transparent;color:var(--muted);font:700 10px var(--font-ui);text-align:center;padding:0 3px;outline:0;transition:color .15s,border-color .15s}
+.top-note::placeholder{color:var(--muted);opacity:.6}
+.top-note:focus{color:var(--ink);border-color:var(--jade2)}
+.top-note:not(:placeholder-shown){color:var(--ink)}
 </style>
 </head>
 <body>
@@ -811,6 +852,7 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
       <div class="notch"></div>
       <div class="statusbar">
         <span id="sys-clock">--:--</span>
+        <input id="top-note" class="top-note" type="text" maxlength="120" placeholder="备注" aria-label="顶部备注" autocomplete="off">
         <span class="sicons"><i class="conn-dot" id="conn-dot"></i><span id="conn-text">异常</span></span>
       </div>
 
@@ -852,11 +894,14 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
         <div class="view" id="view-home">
           <div class="greet">
             <div class="greet-main"><h3 id="run-hi">你好</h3><small id="run-sub">—</small>
-              <select id="home-account-select" class="home-account-select" title="切换账号"></select>
+              <div class="home-selects">
+                <select id="home-account-select" class="home-account-select" title="切换账号"></select>
+                <select id="home-face-select" class="home-face-select" title="切换人脸方案"></select>
+              </div>
+              <div class="daily-run-state" id="daily-run-state">今日未跑</div>
             </div>
             <div class="greet-side">
               <div class="avatar" id="run-avatar">—</div>
-              <select id="home-face-select" class="home-face-select" title="切换人脸方案"></select>
             </div>
           </div>
 
@@ -896,10 +941,10 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
             </div>
             <div class="m-field" style="margin:0 0 10px;position:relative">
               <button type="button" class="m-btn sm" id="btn-track-multi" style="width:100%;padding:12px 14px" hidden>选择轨迹（未勾选=不能跑步）</button>
-              <small id="sel-track-tip">轨迹目录里所有 .json 都在池子里；必须勾选至少一条，未勾选不能跑步</small>
+              <small id="sel-track-tip">轨迹目录里所有 .json 都在池子里；勾选按场地共享，切换同场地账号会自动恢复；未勾选不能跑步</small>
               <div id="track-multi-panel" hidden style="position:absolute;left:0;right:0;top:100%;margin-top:6px;z-index:60;background:var(--card);border:1px solid var(--line);padding:10px;box-shadow:0 12px 30px rgba(23,35,31,.18);max-height:280px;overflow:auto">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
-                  <small id="track-multi-title" style="font-weight:600">勾选本跑区的轨迹</small>
+                  <small id="track-multi-title" style="font-weight:600">勾选本场地的轨迹（账号共享）</small>
                   <span style="white-space:nowrap"><button type="button" class="lnk" id="btn-track-all">全选</button> · <button type="button" class="lnk" id="btn-track-none">清空勾选（无轨迹）</button> · <button type="button" class="lnk" id="btn-track-done">完成</button></span>
                 </div>
                 <div id="track-multi-list"></div>
@@ -966,6 +1011,12 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
             <div class="acc-body">
             <div class="set-hint" id="face-hint">所有账号共用方案库；切换账号后仍可随时选择方案。</div>
             <div class="m-field"><select id="face-profile" class="face-profile-select"><option value="">暂无方案</option></select></div>
+            <div class="plan-row" style="margin:10px 0"><label>绑定到账号（方案只供该账号使用）</label>
+              <div class="dd" data-dd="face-bind-account" style="position:relative"><button type="button" class="dd-btn"><span>选择要绑定的账号</span><i>▾</i></button><div class="dd-panel" hidden><div class="dd-list"></div></div></div>
+              <select id="face-bind-account" class="face-profile-select" hidden><option value="">选择要绑定的账号</option></select>
+              <button class="m-btn sm gold" id="btn-face-bind" type="button" style="width:100%;margin-top:8px">绑定当前方案</button>
+              <small id="face-bind-state">绑定后，即使切换全局方案，该账号仍只使用自己的绑定方案。</small>
+            </div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
               <button class="m-btn sm gold" id="btn-face-profile-add" type="button">新建方案</button>
               <button class="m-btn sm gold" id="btn-face-profile-rename" type="button">修改名称</button>
@@ -1127,7 +1178,7 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
           <details class="app-card set-acc">
             <summary><span class="v-label">关于</span><i class="acc-chev">▾</i></summary>
             <div class="acc-body">
-            <div class="ab-top"><b>茉莉 · 云运动</b><span class="pill gold">v2.3</span></div>
+            <div class="ab-top"><b>茉莉 · 云运动</b><span class="pill gold">v2.4</span></div>
             <p class="ab-desc">校园跑步 App「云运动」的第三方桌面客户端，仅供学习交流与技术研究。账号、轨迹、照片等数据只存本机。</p>
             <button class="ab-url" id="btn-repo" type="button">github.com/zsnmsl/moli-cloud-sports-new</button>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px">
@@ -1263,7 +1314,7 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
 if(location.search.indexOf('mode=app')>=0||location.hash==='#app')document.body.classList.add('app-mode');
 
 const $=id=>document.getElementById(id);
-const LS={session:'moli_mobile_session',acct:'moli_mobile_account',uuid:'moli_uuid',device:'moli_device_name',version:'moli_app_version',cfg:'moli_mobile_settings',sync:'moli_sync_accounts',multi:'moli_multi_enabled',home:'moli_home_run_memory'};
+const LS={session:'moli_mobile_session',acct:'moli_mobile_account',uuid:'moli_uuid',device:'moli_device_name',version:'moli_app_version',cfg:'moli_mobile_settings',sync:'moli_sync_accounts',multi:'moli_multi_enabled',home:'moli_home_run_memory',daily:'moli_daily_run_memory',note:'moli_top_note'};
 
 let cfg={};try{cfg=JSON.parse(localStorage.getItem(LS.cfg)||'{}')||{};}catch(e){}
 let session=null;try{session=JSON.parse(localStorage.getItem(LS.session)||'null');}catch(e){}
@@ -1846,6 +1897,52 @@ document.querySelectorAll('select[hidden]').forEach(sel=>{
   sel.addEventListener('change',()=>{sync();render();});
   sync();
 });
+
+/* ── 原生 select → 统一液态玻璃下拉（动态选项也会同步） ── */
+function initGlassSelect(sel){
+  if(!sel||sel.tagName!=='SELECT'||sel.dataset.glassReady)return;
+  const existing=Array.from(document.querySelectorAll('.dd[data-dd]')).find(d=>d.dataset.dd===sel.id);
+  if(existing){sel.dataset.glassReady='1';return;}
+  const dd=document.createElement('div');
+  dd.className='dd glass-native';
+  if(sel.classList.contains('home-account-select')||sel.classList.contains('home-face-select'))dd.classList.add('glass-compact');
+  if(sel.id==='home-account-select')dd.classList.add('glass-account');
+  if(sel.closest('.account-sync-row'))dd.classList.add('glass-inline');
+  sel.parentNode.insertBefore(dd,sel);
+  dd.appendChild(sel);
+  sel.hidden=true;sel.dataset.glassReady='1';
+  const btn=document.createElement('button');btn.type='button';btn.className='dd-btn';
+  btn.innerHTML='<span></span><i>▾</i>';
+  const panel=document.createElement('div');panel.className='dd-panel';panel.hidden=true;
+  const list=document.createElement('div');list.className='dd-list';panel.appendChild(list);
+  dd.appendChild(btn);dd.appendChild(panel);
+  const label=btn.querySelector('span');
+  const sync=()=>{const o=sel.options[sel.selectedIndex];const prefix=sel.id==='home-account-select'?'学号：':(sel.id==='home-face-select'?'人脸：':'');label.textContent=o?prefix+o.text:'请选择';btn.disabled=!!sel.disabled;btn.title=sel.title||'';};
+  const render=()=>{
+    list.innerHTML=[...sel.options].map((o,i)=>`<button type="button" class="dd-item${i===sel.selectedIndex?' on':''}" data-i="${i}">${esc(o.text)}</button>`).join('')||'<div class="dd-empty">暂无选项</div>';
+    list.querySelectorAll('.dd-item').forEach(b=>b.addEventListener('click',()=>{
+      sel.selectedIndex=Number(b.dataset.i);
+      sel.dispatchEvent(new Event('change',{bubbles:true}));
+      panel.hidden=true;sync();
+    }));
+  };
+  btn.addEventListener('click',e=>{
+    e.stopPropagation();sync();
+    if(panel.hidden){
+      document.querySelectorAll('.dd-panel').forEach(x=>{if(x!==panel)x.hidden=true;});
+      panel.hidden=false;render();
+    }else panel.hidden=true;
+  });
+  document.addEventListener('click',e=>{if(!dd.contains(e.target))panel.hidden=true;});
+  new MutationObserver(()=>{sync();render();}).observe(sel,{childList:true,attributes:true,attributeFilter:['disabled']});
+  sel.addEventListener('change',()=>{sync();render();});
+  sync();
+}
+function initGlassSelects(root){
+  (root||document).querySelectorAll('select').forEach(initGlassSelect);
+}
+initGlassSelects(document);
+
 async function loadSchools(){
   try{
     const d=await call('schools');
@@ -2099,6 +2196,91 @@ $('btn-repo-copy').addEventListener('click',e=>{copyText(REPO);flash(e.currentTa
 function homeMemoryAccount(){
   return session?String(session.school_code||'')+':'+String(session.user||''):'';
 }
+function topNoteKey(){
+  const key=homeMemoryAccount();
+  return key||'__global__';
+}
+function readTopNotes(){
+  try{
+    const raw=localStorage.getItem(LS.note)||'';
+    if(!raw)return {};
+    const v=JSON.parse(raw);
+    if(typeof v==='string'){
+      // 兼容旧版全局备注：迁移到当前账号（登录前则放全局槽）。
+      return {[topNoteKey()]:v};
+    }
+    return v&&typeof v==='object'?v:{};
+  }catch(e){return {};}
+}
+function writeTopNotes(data){
+  try{localStorage.setItem(LS.note,JSON.stringify(data||{}));}catch(e){}
+}
+function loadTopNoteForAccount(){
+  const el=$('top-note');if(!el)return;
+  el.value=String(readTopNotes()[topNoteKey()]||'');
+}
+function initTopNote(){
+  const el=$('top-note');if(!el)return;
+  // 旧版是纯字符串，先迁移成 {账号: 备注}，避免第一次输入丢掉原备注。
+  let stored={};
+  try{
+    const raw=localStorage.getItem(LS.note)||'';
+    if(raw){const v=JSON.parse(raw);stored=typeof v==='string'?{[topNoteKey()]:v}:(v&&typeof v==='object'?v:{});}
+  }catch(e){}
+  writeTopNotes(stored);
+  loadTopNoteForAccount();
+  el.addEventListener('input',()=>{
+    const data=readTopNotes();data[topNoteKey()]=el.value;writeTopNotes(data);
+  });
+}
+initTopNote();
+function localDateKey(){
+  const d=new Date();
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+}
+function readDailyRuns(){
+  try{const v=JSON.parse(localStorage.getItem(LS.daily)||'{}');return v&&typeof v==='object'?v:{};}catch(e){return {};}
+}
+function dailyUserOf(it){
+  if(it&&it.user)return String(it.user);
+  const row=accountRows.find(a=>String(a.id)===String(it&&it.id));
+  return row?String(row.user||''):'';
+}
+function dailySchoolOf(it){
+  if(it&&it.school_code)return String(it.school_code);
+  const row=accountRows.find(a=>String(a.id)===String(it&&it.id));
+  return row?String(row.school_code||''):'';
+}
+function markDailyDone(user,school){
+  const u=String(user||'');if(!u)return;
+  const key=String(school||'')+':'+u;
+  const data=readDailyRuns();const today=localDateKey();
+  if(data[key]!==today){
+    data[key]=today;
+    try{localStorage.setItem(LS.daily,JSON.stringify(data));}catch(e){}
+  }
+  renderDailyRun();
+}
+function renderDailyRun(){
+  const el=$('daily-run-state');if(!el)return;
+  const key=homeMemoryAccount();
+  const done=!!key&&readDailyRuns()[key]===localDateKey();
+  el.textContent=done?'今日已跑':'今日未跑';
+  el.classList.toggle('done',done);
+}
+async function syncDailyRun(){
+  if(!session)return;
+  try{
+    const r=await call('daily_run',{school_code:session.school_code,user:session.user});
+    const key=homeMemoryAccount();
+    const data=readDailyRuns();
+    if(r&&r.done)data[key]=String(r.date||localDateKey());
+    else delete data[key];
+    try{localStorage.setItem(LS.daily,JSON.stringify(data));}catch(e){}
+    renderDailyRun();
+  }catch(e){renderDailyRun();}
+}
+setInterval(()=>{renderDailyRun();syncDailyRun();},60000);
 function readHomeMemory(){
   try{const v=JSON.parse(localStorage.getItem(LS.home)||'null');return v&&typeof v==='object'?v:null;}catch(e){return null;}
 }
@@ -2107,6 +2289,7 @@ let trackFilesCache=[];
 let trackSelectedCache=[];
 let trackSaveSerial=0;
 let trackSaveChain=Promise.resolve();
+let trackQuerySerial=0;
 function currentTrackMulti(){return trackSelectedCache.slice();}
 function renderTrackMultiPanel(){
   const box=$('track-multi-list');
@@ -2160,6 +2343,9 @@ function paintTrackTip(){
 }
 async function refreshHomeTrack(){
   const btn=$('btn-track-multi'),tip=$('sel-track-tip');
+  const seq=++trackQuerySerial;
+  const account=session?`${session.school_code}:${session.user}`:'';
+  const area=session?currentHomeArea():'';
   if(!btn)return;
   if(!session){
     trackFilesCache=[];trackSelectedCache=[];
@@ -2170,12 +2356,14 @@ async function refreshHomeTrack(){
   }
   try{
     const q=await call('track_query',{school_code:session.school_code,ra_name:currentHomeArea(),file:''});
+    if(seq!==trackQuerySerial||!session||account!==`${session.school_code}:${session.user}`||area!==currentHomeArea())return;
     trackFilesCache=((q&&q.files)||[]).map(String);
     trackSelectedCache=((q&&q.selected)||[]).map(String);
     btn.hidden=!trackFilesCache.length;
     paintTrackTip();
     renderTrackMultiPanel();
   }catch(e){
+    if(seq!==trackQuerySerial)return;
     trackFilesCache=[];trackSelectedCache=[];
     btn.hidden=true;
     if(tip)tip.textContent='轨迹列表读取失败：'+((e&&e.message)||e);
@@ -2251,6 +2439,9 @@ function applySession(){
   if(areas.length)areaChanged();
   restoreHomeMemory();
   updateFaceHint();
+  renderDailyRun();
+  syncDailyRun();
+  loadTopNoteForAccount();
   renderFaces();
   refreshFaceCount();
   loadStats();
@@ -2376,7 +2567,10 @@ $('btn-yunrun').addEventListener('click',async()=>{
   }
   if(!ids.length){note.className='task-note err';note.textContent='请先在「设置 → 多账号管理」勾选要一起跑的账号。';return;}
   const activeId=activeAccountId();
-  if(areaMode==='single'&&ids.includes(activeId)&&a&&a.runFaceStatus==='Y'&&!faceCount){
+  const activeBinding=(accountRows.find(a=>String(a.id)===activeId)||{}).face_profile||'';
+  const boundPhotos=faceProfiles.find(p=>p.name===activeBinding);
+  const activeFaceCount=activeBinding?(boundPhotos?(boundPhotos.photos||[]).length:0):faceCount;
+  if(areaMode==='single'&&ids.includes(activeId)&&a&&a.runFaceStatus==='Y'&&!activeFaceCount){
     note.className='task-note err';note.textContent='当前跑区需要刷脸，请先在「设置」添加人脸照片。';return;
   }
   const dist=Number($('in-dist').value);
@@ -2518,6 +2712,8 @@ function renderTaskProgress(t){
   }
 }
 function startPoll(taskId){
+  const pollUser=session?String(session.user||''):'';
+  const pollSchool=session?String(session.school_code||''):'';
   clearInterval(pollTimer);let ticks=0;
   pollTimer=setInterval(async()=>{
     ticks++;
@@ -2525,6 +2721,7 @@ function startPoll(taskId){
       const t=await call('task',{task_id:taskId});
       renderTaskProgress(t);
       if(t.status==='done'||t.status==='failed'){
+        if(t.status==='done')markDailyDone(t.user||pollUser,pollSchool);
         clearInterval(pollTimer);pollTimer=null;
         $('btn-yunrun').disabled=false;
         $('run-note').className='task-note';$('run-note').textContent=t.result||'任务结束';
@@ -2554,7 +2751,7 @@ function renderMultiFast(items){
   items.forEach(it=>{
     if(!it.ok)setAccountStatus(it.id,'bad','失败：'+(it.error||'未知错误'));
     else if(it.result&&it.result.qualified===false)setAccountStatus(it.id,'bad','不合格：'+((it.result.msg||it.result.reason)||'平台判定不合格'));
-    else setAccountStatus(it.id,'ok','成功');
+    else {markDailyDone(dailyUserOf(it),dailySchoolOf(it)||session.school_code);setAccountStatus(it.id,'ok','成功');}
   });
   const note=$('run-note');
   note.className='task-note'+(bad.length?' err':'');
@@ -2582,6 +2779,7 @@ function startMultiPoll(items,gap){
         catch(e){return {...it,status:'failed',result:e.message};}
       }));
       state.forEach(it=>{
+        if(it.status==='done')markDailyDone(dailyUserOf(it),dailySchoolOf(it)||session.school_code);
         if(it.status==='done')setAccountStatus(it.id,'ok','成功'+(it.result?'：'+it.result:''));
         else if(it.status==='failed')setAccountStatus(it.id,'bad','失败：'+(it.result||it.error||'未知错误'));
         else if(it.status==='running')setAccountStatus(it.id,'run','进行中…');
@@ -2898,17 +3096,42 @@ function bindSat(btn,which){
 }
 bindSat('btn-dr-sat','dr');bindSat('btn-dt-sat','dt');
 syncSatButtons();   // 开放地图没有卫星底图，先把按钮收起来
+function renderFaceBindings(){
+  const sel=$('face-bind-account');
+  if(!sel)return;
+  const activeId=activeAccountId();
+  const current=sel.value;
+  sel.innerHTML=accountRows.map(a=>{
+    const id=String(a.id||''),bound=String(a.face_profile||'');
+    const name=esc(a.real_name||a.user||id);
+    return `<option value="${esc(id)}">${name} · ${esc(a.user||'')}</option>`;
+  }).join('')||'<option value="">请先添加账号</option>';
+  const wanted=(current&&accountRows.some(a=>String(a.id)===current))?current:(activeId||'');
+  if(wanted)sel.value=wanted;
+  const selected=accountRows.find(a=>String(a.id)===String(sel.value));
+  const state=$('face-bind-state'),btn=$('btn-face-bind');
+  if(btn){
+    btn.textContent=selected&&selected.face_profile===faceActive?'解绑当前账号':'绑定当前方案';
+    btn.disabled=!selected||!faceActive;
+  }
+  if(state){
+    state.textContent=selected&&selected.face_profile
+      ?`该账号已绑定「${selected.face_profile}」，不会受全局方案切换影响。`
+      :'绑定后，即使切换全局方案，该账号仍只使用自己的绑定方案。';
+  }
+}
 function updateFaceHint(){
   const h=$('face-hint');
   const current=faceProfiles.find(p=>p.name===faceActive);
+  const bound=(accountRows.find(a=>String(a.id)===activeAccountId())||{}).face_profile||'';
   h.className='set-hint';
-  h.textContent=faceActive?('当前使用「'+faceActive+'」，共 '+(current?current.photos.length:0)+' 张照片。每次抽查会从当前方案随机取一张。'):'请先新建一个人脸方案，再向方案里添加照片。';
+  h.textContent=faceActive?('当前方案「'+faceActive+'」，共 '+(current?current.photos.length:0)+' 张照片。'+(bound?'当前账号已绑定「'+bound+'」，跑步只使用绑定方案。':'未绑定账号时使用当前方案。')):'请先新建一个人脸方案，再向方案里添加照片。';
   updateHomeFace();
 }
 function updateHomeFace(){
   const sel=$('home-face-select');if(!sel)return;
-  sel.innerHTML=faceProfiles.map(p=>`<option value="${esc(p.name)}">人脸：${esc(p.name)} · ${p.photos.length}张</option>`).join('')
-    ||'<option value="">人脸：未选择</option>';
+  sel.innerHTML=faceProfiles.map(p=>`<option value="${esc(p.name)}">${esc(p.name)} · ${p.photos.length}张</option>`).join('')
+    ||'<option value="">未选择</option>';
   sel.value=faceActive||'';
   sel.disabled=!faceProfiles.length;
   sel.title=faceActive?'当前人脸方案：'+faceActive:'未选择人脸方案，去设置里新建';
@@ -2928,6 +3151,7 @@ async function renderFaces(){
   try{r=await call('face_list',{profile:faceActive});}catch(e){box.textContent=e.message;return;}
   faceProfiles=r.profiles||[];faceActive=r.active||'';
   const photos=(r.photos||[]);faceCount=photos.length;
+  renderFaceBindings();
   const sel=$('face-profile');
   sel.innerHTML=faceProfiles.map(p=>`<option value="${esc(p.name)}"${p.name===faceActive?' selected':''}>${esc(p.name)}（${p.photos.length} 张）</option>`).join('')||'<option value="">暂无方案</option>';
   box.innerHTML=photos.map((ph,i)=>
@@ -2945,6 +3169,25 @@ async function renderFaces(){
 }
 $('face-profile').addEventListener('change',async()=>{
   try{const r=await call('face_profile_select',{name:$('face-profile').value});faceActive=r.active;await renderFaces();}catch(e){$('face-hint').textContent=e.message;}
+});
+$('face-bind-account').addEventListener('change',renderFaceBindings);
+$('btn-face-bind').addEventListener('click',async()=>{
+  const id=String(($('face-bind-account')&&$('face-bind-account').value)||'');
+  const selected=accountRows.find(a=>String(a.id)===id);
+  if(!selected||!faceActive)return;
+  const bound=String(selected.face_profile||'');
+  const profile=bound===faceActive?'':faceActive;
+  const btn=$('btn-face-bind');btn.disabled=true;
+  try{
+    const r=await call('account_face_bind',{id,profile});
+    if(r&&Array.isArray(r.accounts))accountRows=r.accounts;
+    renderSyncAccounts();
+    renderFaceBindings();
+    const st=$('face-bind-state');
+    if(st)st.textContent=profile?`已绑定账号「${selected.real_name||selected.user}」→ 方案「${profile}」，多账号管理已同步。`:'已解绑，多账号管理已同步。';
+  }catch(e){
+    const st=$('face-bind-state');if(st)st.textContent='绑定失败：'+e.message;
+  }finally{renderFaceBindings();}
 });
 $('btn-face-profile-add').addEventListener('click',async()=>{
   const name=window.prompt('新方案名称（例如：张三）','方案'+(faceProfiles.length+1));
@@ -3094,6 +3337,7 @@ function renderSyncAccounts(){
     const id=String(a.id),bound=String(a.face_profile||'');
     return `<div class="account-sync-row${id===active?' active':''}"><label class="acc-pick"><input type="checkbox" data-sync-id="${esc(id)}"${selected.has(id)?' checked':''}><span class="who"><b>${esc(a.real_name||a.user)}${id===active?' · 当前':''}</b><small>学号 ${esc(a.user)} · ${esc(a.school||a.school_code)}</small></span></label><div class="acc-face"><span>人脸</span><select data-face-select="${esc(id)}">${faceOptionsFor(bound)}</select><button type="button" class="m-btn sm" data-face-bind="${esc(id)}">绑定</button></div><div class="acc-status ${statusFor(id).state}" data-status-id="${esc(id)}" title="${esc(statusFor(id).text)}">${esc(statusFor(id).text)}</div></div>`;
   }).join('');
+  initGlassSelects(list);
   list.querySelectorAll('input[data-sync-id]').forEach(cb=>cb.addEventListener('change',()=>{
     const ids=[...list.querySelectorAll('input[data-sync-id]:checked')].map(x=>x.dataset.syncId);
     const active=activeAccountId();
@@ -3174,7 +3418,9 @@ if($('multi-enabled'))$('multi-enabled').addEventListener('change',()=>{
 async function loadAccounts(){
   const box=$('account-current');if(!box)return;
   try{accountRows=(await call('account_list')).accounts||[];}catch(e){$('account-state').textContent=e.message;return;}
+  renderFaceBindings();
   try{const fp=await call('face_profiles_status');faceProfiles=fp.profiles||[];faceActive=fp.active||faceActive;}catch(e){}
+  renderFaceBindings();
   await hydrateSyncSelection();
   // 切换/登录后如果当前账号不在勾选列表里，勾选列表自动收拢到当前账号，
   // 避免“切换了账号但开始跑步还在跑上一批勾选账号”。
@@ -3197,26 +3443,39 @@ async function loadAccounts(){
   const [gapLo,gapHi]=syncGapRange();
   $('account-state').textContent='已保存 '+accountRows.length+' 个账号；同步跑按 '+gapLo+'~'+gapHi+' 秒区间随机错峰，当前账号始终参与。';
 }
+let accountSwitchSerial=0;
 async function switchAccount(id,ctrl){
+  const seq=++accountSwitchSerial;
   const isSelect=ctrl&&ctrl.tagName==='SELECT';
   if(ctrl){ctrl.disabled=true;if(!isSelect)ctrl.textContent='切换中…';}
   const state=$('account-state');if(state)state.textContent='正在校验并切换账号…';
+  let switched=false;
   try{
     const d=await call('account_switch',{id});
+    if(seq!==accountSwitchSerial)return;
+    switched=true;
     session={...d,login_at:Date.now()};saveSession();
     localStorage.setItem(LS.uuid,d.uuid);localStorage.setItem(LS.device,d.device_name);
     localStorage.setItem(LS.acct,JSON.stringify({user:d.user,school_code:d.school_code}));
-    applySession();show('home');renderFaces();
-  }catch(e){if(state)state.textContent='切换失败：'+e.message;}
-  finally{if(ctrl){ctrl.disabled=false;if(!isSelect)ctrl.textContent='切换';}}
+    applySession();show('home');
+    // 表层账号、底层绑定方案、照片列表和多账号列表全部等待同步完成。
+    await loadAccounts();
+    await renderFaces();
+    await refreshHomeTrack();
+    await syncDailyRun();
+    updateFaceHint();
+  }catch(e){if(seq===accountSwitchSerial&&state)state.textContent=switched?'账号已切换，但界面同步失败：'+e.message:'切换失败：'+e.message;}
+  finally{if(seq===accountSwitchSerial&&ctrl){ctrl.disabled=false;if(!isSelect)ctrl.textContent='切换';}}
 }
 function updateHomeAccount(){
   const active=accountRows.find(a=>session&&String(a.school_code)===String(session.school_code)&&String(a.user)===String(session.user));
   const opts=accountRows.map(a=>`<option value="${esc(a.id)}">学号：${esc(a.user)}${a.real_name?' · '+esc(a.real_name):''}</option>`).join('')
     ||'<option value="">学号：未保存账号</option>';
+  const homeOpts=accountRows.map(a=>`<option value="${esc(a.id)}">${esc(a.user)}${a.real_name?' · '+esc(a.real_name):''}</option>`).join('')
+    ||'<option value="">暂无已保存账号</option>';
   for(const id of ['home-account-select','account-switch-select']){
     const sel=$(id);if(!sel)continue;
-    sel.innerHTML=opts;
+    sel.innerHTML=id==='home-account-select'?homeOpts:opts;
     sel.value=active?active.id:'';
     sel.disabled=!accountRows.length;
     sel.title=active?'当前账号；点击切换':'暂无已保存账号';

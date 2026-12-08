@@ -52,6 +52,7 @@ class AppError(Exception):
 
 _tasks: dict[str, dict] = {}
 _running_users: set[str] = set()  # 仅防同一账号重复提交，单事件循环内无需锁
+_DAILY_RUN_PATH = Path(__file__).resolve().parent / "data" / "daily_runs.json"
 
 
 def _run_key(school_code: str, user: str) -> str:
@@ -296,6 +297,42 @@ def _login_token_or_raise(raw) -> str:
         detail = raw.get("msg") if isinstance(raw, dict) else "登录失败"
         raise AppError(detail or "用户名或密码错误")
     return token
+
+
+def _daily_run_read() -> dict:
+    try:
+        raw = _json.loads(_DAILY_RUN_PATH.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def daily_run_status(school_code: str, user: str) -> dict:
+    """按学校+学号返回本机当天完成标记；日期变化自动变为未跑。"""
+    today = datetime.now().strftime("%Y-%m-%d")
+    key = f"{str(school_code or '').strip()}:{str(user or '').strip()}"
+    row = _daily_run_read().get(key)
+    done = isinstance(row, dict) and row.get("date") == today
+    return {"school_code": str(school_code or ""), "user": str(user or ""),
+            "date": today, "done": done}
+
+
+def _daily_run_done(school_code: str, user: str) -> None:
+    """只有任务真正 done 才由后台写入；关客户端后完成也能记住。"""
+    key = f"{str(school_code or '').strip()}:{str(user or '').strip()}"
+    if key == ":":
+        return
+    data = _daily_run_read()
+    today = datetime.now().strftime("%Y-%m-%d")
+    row = data.get(key)
+    if isinstance(row, dict) and row.get("date") == today:
+        return
+    data[key] = {"date": today, "done": True}
+    try:
+        _DAILY_RUN_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _DAILY_RUN_PATH.write_text(_json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        logger.exception("[daily_run] 保存完成标记失败 user=%s", user)
 
 
 async def _mark_task(task_id: str, status: str, result: str):
@@ -615,6 +652,8 @@ async def _do_yun_run(task_id: str, user: str, kwargs: dict, start_delay_s: floa
                 logger.info("[/yun_run] 慢速: 临时人脸照片已删除 task_id=%s", task_id)
 
     await _mark_task(task_id, status, result_str)
+    if status == "done":
+        _daily_run_done(kwargs.get("school_code", ""), user)
     logger.info("[/yun_run] task_id=%s status=%s result=%s", task_id, status, result_str)
 
 
@@ -711,16 +750,22 @@ async def api_yun_run(req: YunRunRequest):
     if run_key in _running_users:
         raise AppError("该账号当前正在跑步，请稍后再试")
     face_image_path = None
+    # 账号库是绑定的唯一事实源；请求里的 face_profile 不能绕过绑定。
+    try:
+        stored_session = accounts.get_session(accounts.account_id({"user": req.user, "school_code": req.school_code}))
+        bound_profile = str(stored_session.get("face_profile") or "").strip()
+    except ValueError:
+        bound_profile = str(req.face_profile or "").strip()
     if req.face_base64:
         face_image_path = _resolve_face_file(req.user, None, req.face_base64, None, persist=False)
         kwargs["face_image_path"] = face_image_path
-    elif req.face_profile:
-        pool = face_profiles.paths_for(req.face_profile)
+    elif bound_profile:
+        pool = face_profiles.paths_for(bound_profile)
         if not pool:
-            raise AppError(f"账号绑定的人脸方案「{req.face_profile}」没有可用照片")
+            raise AppError(f"账号绑定的人脸方案「{bound_profile}」没有可用照片")
         kwargs["face_image_paths"] = pool
         logger.info("[/yun_run] 使用账号绑定人脸方案 user=%s profile=%s 照片=%d",
-                    req.user, req.face_profile, len(pool))
+                    req.user, bound_profile, len(pool))
     else:
         pool = face_profiles.active_paths()
         if pool:
@@ -1008,6 +1053,11 @@ async def api_get_task(task_id: str):
     if not row:
         raise AppError("任务不存在")
     return row
+
+
+async def api_task_list():
+    """本机后台任务列表，用于恢复仍在运行的任务和每日状态。"""
+    return {"tasks": sorted(_tasks.values(), key=lambda r: r.get("created_at") or datetime.min, reverse=True)[:100]}
 
 
 async def api_have_yd_info(req: HaveYdInfoRequest):
