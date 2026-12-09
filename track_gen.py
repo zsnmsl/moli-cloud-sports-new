@@ -271,7 +271,7 @@ def _variant_int(key: str) -> int:
     """把账号标识（学校:学号）稳定地映射成一个整数。
 
     不用 Python 内置 hash()：它带随机盐，同一个人重启进程会变。
-    用 blake2s 保证同账号每次拿到稳定的方向/车道；起点改由每次运行单独随机。
+    用 blake2s 保证同账号每次拿到稳定的车道；起点改由每次运行单独随机。
     """
     if not key:
         return 0
@@ -279,19 +279,6 @@ def _variant_int(key: str) -> int:
         hashlib.blake2s(key.encode("utf-8"), digest_size=8).digest(),
         "big",
     )
-
-
-def reverse_closed_route(points: Sequence[GPSPoint]) -> List[GPSPoint]:
-    """反转闭合轨迹的方向（顺跑/逆跑）。"""
-    pts = list(points)
-    if len(pts) < 3:
-        return pts
-    closed = pts[0] == pts[-1]
-    core = pts[:-1] if closed else pts
-    core = list(reversed(core))
-    if closed:
-        core.append(core[0])
-    return core
 
 
 def rotate_closed_route(points: Sequence[GPSPoint], offset: int) -> List[GPSPoint]:
@@ -2841,8 +2828,9 @@ def generate_track_points(
     )
     variant_hash = _variant_int(variant_key)
     # 起点每跑一次都重新抽：同一个账号多次提交也不会总从同一个点出发。
-    # 账号标识只负责车道偏移，不再决定顺跑/逆跑；轨迹原方向是什么就按什么跑。
+    # 账号标识只负责车道（避免同批账号完全重合），不再固定起点，也不改变方向。
     if resolved_route_mode == "loop":
+        # 方向严格按用户绘制时的点序；起点仍然每次随机，但不反转整条环线。
         base_route = rotate_closed_route(
             base_route,
             random_source.randrange(max(1, len(base_route) - 1)),
@@ -2928,7 +2916,7 @@ def generate_track_points(
         movement_cycle_length = route_cumulative[-1] * 2.0
         if len(route_cumulative) > 1:
             # 每一次都从当前选中的轨迹里随机抽一个起点；
-            # 不按账号翻转去程/回程方向，始终沿轨迹原始方向跑。
+            # 但只沿用户绘制的方向前进，不再按账号选择反向。
             idx = random_source.randrange(len(route_cumulative) - 1)
             open_start_phase = route_cumulative[idx]
 

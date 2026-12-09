@@ -168,12 +168,14 @@ class Bridge:
 
     # ── 跑步参数：配速 / 步频 / 步幅 + 拟真风格（掉速、浮动、圈间路径差异） ──
     def run_options_get(self, payload=None):
-        return services.load_run_options()
+        p = self._payload(payload)
+        return services.load_run_options(str(p.get("school_code") or ""))
 
     def run_options_save(self, payload=None):
         p = self._payload(payload)
         try:
-            return services.save_run_options(p)
+            school_code = str(p.pop("school_code", "") or "")
+            return services.save_run_options(p, school_code)
         except AppError as e:
             return self._err(e.detail)
         except Exception as e:  # noqa: BLE001 - 写盘失败之类
@@ -339,6 +341,19 @@ class Bridge:
             accounts.set_face_profile(key, profile)
             return {"ok": True, "accounts": accounts.list_accounts()}
         except (ValueError, OSError) as e:
+            return self._err(str(e))
+
+    def account_run_config(self, payload=None):
+        """账号级跑区 + 单次距离：空跑区/0 距离表示跟随批量设置。"""
+        p = self._payload(payload)
+        try:
+            accounts.set_run_config(
+                str(p.get("id") or ""),
+                str(p.get("ra_name") or ""),
+                int(p.get("distance_m") or 0),
+            )
+            return {"ok": True, "accounts": accounts.list_accounts()}
+        except (OSError, ValueError) as e:
             return self._err(str(e))
 
     def account_sync_save(self, payload=None):

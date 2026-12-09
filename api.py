@@ -24,7 +24,7 @@ CURRENT: dict[str, Any] | None = None
 
 
 async def startup() -> None:
-    """应用启动：加载学校缓存。"""
+    """应用启动：加载学校缓存并初始化业务层。"""
     await services.startup()
 
 
