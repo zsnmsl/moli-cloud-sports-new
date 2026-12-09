@@ -166,6 +166,7 @@ body.dark .uuid-toggle{border-color:var(--line)}
 .greet-side{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:0 0 auto;min-width:0}
 .home-face-select{max-width:132px;border:0;background:transparent;padding:0;font:600 10px var(--font-ui);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;text-align:right}
 .home-face-select:hover{color:var(--ink)}
+.home-face-select:disabled{opacity:1;cursor:default}
 .greet-main{min-width:0;flex:1;display:flex;flex-direction:column;align-items:flex-start;text-align:left}
 .greet-main h3,.greet-main small,.home-account-select{margin-left:0;padding-left:0;text-align:left}
 .home-account-select{display:inline-block;width:auto;max-width:230px;border:0;background-color:transparent;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23888888' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 0 center;background-size:9px 5px;padding:2px 13px 0 0;margin:0;font:600 10px var(--font-ui);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;text-indent:0;appearance:none;-webkit-appearance:none}
@@ -292,7 +293,7 @@ body.dark .track-switch-select option{background:#111111!important;color:#f2f2f2
 .point-menu{position:fixed;z-index:400;min-width:118px;padding:5px;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 26px rgba(0,0,0,.22)}
 .point-menu button{width:100%;border:0;background:transparent;border-radius:7px;padding:9px 12px;text-align:left;color:var(--err);font:700 12px var(--font-ui);cursor:pointer}
 .point-menu button:hover{background:var(--bg2)}
-.dr-health-dot{width:20px;height:20px;border-radius:50%;background:#e11d48;border:3px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.4);animation:drPulse 1.35s ease-out infinite}
+.dr-health-dot{width:22px;height:22px;border-radius:50%;background:rgba(225,29,72,.16);border:3px solid #e11d48;outline:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.4);animation:drPulse 1.35s ease-out infinite}
 @keyframes drPulse{0%{box-shadow:0 0 0 0 rgba(225,29,72,.72)}70%{box-shadow:0 0 0 12px rgba(225,29,72,0)}100%{box-shadow:0 0 0 0 rgba(225,29,72,0)}}
 
 /* ── App 模式 ── */
@@ -319,6 +320,10 @@ body.app-mode{padding:0;display:block;background:#0f1512;overflow:hidden}
 .plan-row input,.plan-row select{width:100%;border:1.5px solid var(--line);background:#ffffff;border-radius:12px;padding:11px 13px;font:600 12.5px var(--font-ui);outline:0;color:var(--ink)}
 .plan-row input:focus,.plan-row select:focus{border-color:var(--jade2);box-shadow:0 0 0 3px rgba(0,0,0,.08);background:#fff}
 .plan-row small{font-size:10.5px;color:var(--muted);line-height:1.6}
+.weekday-picks{display:flex;gap:6px;flex-wrap:wrap}
+.weekday-picks label{display:flex;align-items:center;gap:4px;padding:6px 9px;border:1px solid var(--line);border-radius:9px;background:var(--card);font-size:11px;font-weight:700;color:var(--ink)}
+.weekday-picks input{width:auto!important;margin:0;padding:0}
+body.dark .weekday-picks label{background:#111;border-color:#2a2a2a;color:#f2f2f2}
 
 /* ── 深色模式（只换配色，不改任何提交逻辑） ── */
 body.dark{
@@ -340,9 +345,14 @@ body.dark .m-field select,
 body.dark .dd-btn,
 body.dark .dd-panel input,
 body.dark .set-row input,
-body.dark .plan-row input{background:#111111;color:var(--ink);border-color:var(--line)}
-body.dark .m-field input:focus,body.dark .dd-panel input:focus,body.dark .set-row input:focus,
-body.dark .plan-row input:focus{background:#171717}
+body.dark .plan-row input,
+body.dark .plan-row select{background:#111111;color:var(--ink);border-color:var(--line)}
+body.dark .m-field input:focus,
+body.dark .dd-panel input:focus,
+body.dark .set-row input:focus,
+body.dark .plan-row input:focus,
+body.dark .plan-row select:focus{background:#171717}
+body.dark .plan-row select option,
 body.dark .m-btn{color:#0b1512}
 body.dark .m-btn.gold{background:transparent;color:var(--jade2);border-color:var(--jade2)}
 body.dark .m-btn.danger{background:transparent;color:var(--err);border-color:var(--err)}
@@ -419,6 +429,10 @@ body.dark .sicons{color:#f5f5f5}
 .account-current{font-size:11px;line-height:1.7;color:var(--muted);margin:2px 0 10px;word-break:break-all}
 .account-current b{color:var(--ink);font-weight:700}
 .account-sync-list{display:grid;gap:8px;margin:2px 0 10px}
+.account-bulk{display:flex;gap:12px;flex-wrap:wrap;margin:8px 0 6px;font-size:11.5px}
+.gender-tag{display:inline-block;margin-left:5px;padding:1px 5px;border-radius:5px;font:700 9px var(--font-ui);color:var(--muted);border:1px solid var(--line);vertical-align:1px}
+.gender-tag.male{color:#2d6cdf;border-color:rgba(45,108,223,.35)}
+.gender-tag.female{color:#c2477a;border-color:rgba(194,71,122,.35)}
 .account-sync-row{display:grid;gap:7px;border:1px solid var(--line);border-radius:12px;padding:9px 10px;font-size:11.5px;line-height:1.5;color:var(--ink)}
 .account-sync-row.active{border-color:var(--jade2);background:var(--jade-soft)}
 .account-sync-row .acc-pick{display:flex;align-items:flex-start;gap:9px;cursor:pointer}
@@ -430,6 +444,11 @@ body.dark .sicons{color:#f5f5f5}
 .account-sync-row .acc-face span{font-size:10.5px;color:var(--muted);flex:0 0 auto}
 .account-sync-row .acc-face select{min-width:0;flex:1;border:1px solid var(--line);background:var(--card);border-radius:9px;padding:6px 7px;color:var(--ink);font:600 11px var(--font-ui)}
 .account-sync-row .acc-face .m-btn{width:auto;margin:0;padding:6px 9px;font-size:10.5px;flex:0 0 auto;border-radius:9px}
+.account-sync-row .acc-runcfg{display:flex;align-items:center;gap:6px;padding-left:25px;flex-wrap:wrap}
+.account-sync-row .acc-runcfg span{font-size:10.5px;color:var(--muted);flex:0 0 auto}
+.account-sync-row .acc-runcfg select{min-width:0;flex:1 1 110px;border:1px solid var(--line);background:var(--card);border-radius:9px;padding:6px 7px;color:var(--ink);font:600 11px var(--font-ui)}
+.account-sync-row .acc-runcfg input{width:72px;height:auto;margin:0;flex:0 0 auto;border:1px solid var(--line);background:var(--card);border-radius:9px;padding:6px 7px;color:var(--ink);font:600 11px var(--font-ui)}
+.account-sync-row .acc-runcfg .m-btn{width:auto;margin:0;padding:6px 9px;font-size:10.5px;flex:0 0 auto;border-radius:9px}
 .acc-master{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0 10px;padding:10px 11px;border:1px solid var(--line);border-radius:12px;background:var(--bg2)}
 .acc-master b{display:block;font-size:12px;color:var(--ink)}
 .acc-master small{display:block;margin-top:2px;color:var(--muted);font-size:10.5px;line-height:1.4}
@@ -889,7 +908,7 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
             <div class="greet-main"><h3 id="run-hi">你好</h3><small id="run-sub">—</small>
               <div class="home-selects">
                 <select id="home-account-select" class="home-account-select" title="切换账号"></select>
-                <select id="home-face-select" class="home-face-select" title="切换人脸方案"></select>
+                <select id="home-face-select" class="home-face-select" title="按设置中的账号人脸绑定显示"></select>
               </div>
               <div class="daily-run-state" id="daily-run-state">今日未跑</div>
             </div>
@@ -991,8 +1010,14 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
               <div><b>启用多账号批量</b><small id="multi-enabled-hint">关闭后只跑当前登录账号，批量预检、批量跑区、同步勾选都会停用。</small></div>
               <label class="acc-switch" title="多账号批量总开关"><input type="checkbox" id="multi-enabled" checked><span></span></label>
             </div>
-            <div class="set-hint" id="sync-hint">当前登录账号强制参与；要跑多个就勾选包含当前账号的那批。主页点「开始跑步」会按上面的区间随机错开。</div>
+            <div class="set-hint" id="sync-hint">可任意勾选账号，不要求包含当前登录账号；主页点「开始跑步」会按上面的区间随机错开。</div>
             <button class="m-btn sm gold" id="btn-multi-preflight" style="width:100%;margin:8px 0">批量预检（不发跑步请求）</button>
+            <div class="account-bulk" id="account-bulk">
+              <button type="button" class="lnk" data-bulk="all">全选</button>
+              <button type="button" class="lnk" data-bulk="invert">反选</button>
+              <button type="button" class="lnk" data-bulk="male">全选男</button>
+              <button type="button" class="lnk" data-bulk="female">全选女</button>
+            </div>
             <div class="account-sync-list" id="account-sync-list"></div>
             <button class="m-btn sm gold" id="btn-account-add" style="width:100%;margin-top:9px">登录 / 添加新账号</button>
             <button class="m-btn sm danger" id="btn-account-delete-current" style="width:100%;margin-top:8px" disabled>删除当前账号（不删人脸）</button>
@@ -1024,7 +1049,11 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
           <details class="app-card set-acc">
             <summary><span class="v-label">跑步参数（每次提交都按这里生成轨迹）</span><i class="acc-chev">▾</i></summary>
             <div class="acc-body">
-            <div class="set-hint" id="run-opt-hint">打点间隔固定 2 秒（平台按这个判），这里调配速、步频、步幅和拟真程度。</div>
+            <div class="plan-row"><label>编辑学校</label>
+              <select id="run-opt-school"></select>
+              <small>不用切换账号，直接选择学校后修改并保存；各学校参数互不影响。</small>
+            </div>
+            <div class="set-hint" id="run-opt-hint">跑步参数按学校独立保存：选择学校后可分别配置不同的配速、步频、步幅和拟真风格。</div>
             <div class="plan-row"><label>配速区间（min/km）</label>
               <div class="row2"><input id="ro-pace-min" inputmode="decimal" placeholder="6.8"><input id="ro-pace-max" inputmode="decimal" placeholder="8.2"></div>
               <small>数字越大越慢；平台按这个判成绩，别离真实水平太远。默认是按本校正常跑完 2 km 的实测水平给的。</small>
@@ -1318,7 +1347,7 @@ let relogged=false;
 let dtMap=null,drMap=null;
 let dtOverlays=[],drFenceOverlays=[];
 let drPoints=[],drMarkers=[],drLine=null,drFence=[],drCps=[],drDrawing=false,drChecked=false;
-let drHealthMarkers=[],drHealthDefects=[],drDirty=false,drCurrentTrack='',drMenuIndex=-1,drTrackQuerySerial=0;
+let drHealthMarkers=[],drHealthDefects=[],drDirty=false,drCurrentTrack='',drMenuIndex=-1,drTrackQuerySerial=0,drHealthQuerySerial=0;
 
 const bridgeApi=()=>(window.pywebview&&window.pywebview.api)?window.pywebview.api:null;
 async function call(name,args={}){
@@ -2189,6 +2218,69 @@ $('btn-repo-copy').addEventListener('click',e=>{copyText(REPO);flash(e.currentTa
 function homeMemoryAccount(){
   return session?String(session.school_code||'')+':'+String(session.user||''):'';
 }
+function currentSchoolName(){
+  if(!session)return '';
+  return String(session.school||session.school_name||session.school_code||'').trim();
+}
+function schoolNameForAccount(a){
+  if(!a)return currentSchoolName();
+  return String(a.school||a.school_name||a.school_code||'').trim();
+}
+function areaLabel(school,raName){
+  const s=String(school||'').trim();
+  const ra=String(raName||'').trim();
+  if(!ra)return '';
+  if(!s)return ra;
+  return ra.startsWith(s+'•')?ra:`${s}•${ra}`;
+}
+function currentAccountRow(){
+  if(!session)return null;
+  return accountRows.find(a=>String(a.school_code||'')===String(session.school_code||'')&&String(a.user||'')===String(session.user||''))||null;
+}
+function applyHomeAccountBindings(){
+  if(!session)return;
+  const a=currentAccountRow()||session;
+  const areaSel=$('sel-area'), dist=$('in-dist');
+  const boundArea=String(a.bound_ra_name||'');
+  if(areaSel){
+    if(boundArea){
+      const areas=session.run_areas||[];
+      const idx=areas.findIndex(x=>String(x.raName||'')===boundArea);
+      if(idx>=0&&String(areaSel.value)!==String(idx)){
+        areaSel.value=String(idx);
+        areaSel.dispatchEvent(new Event('change',{bubbles:true}));
+      }
+      areaSel.disabled=true;
+      const boundLabel=areaLabel(schoolNameForAccount(a),boundArea);
+      areaSel.title=idx>=0
+        ?`已在设置中绑定跑区「${boundLabel}」，如需修改请到多账号管理`
+        :`绑定的跑区「${boundLabel}」不在当前列表，请到多账号管理重新选择`;
+    }else{
+      areaSel.disabled=false;
+      areaSel.title='';
+    }
+  }
+  if(dist){
+    const custom=Number(a.distance_m||0);
+    if(custom>0){
+      dist.value=Math.max(1,Math.min(5000,custom));
+      dist.disabled=true;
+      dist.title=`已在设置中绑定距离 ${custom} 米，如需修改请到多账号管理`;
+    }else{
+      dist.disabled=false;
+      dist.title='';
+    }
+  }
+  updateHomeFace();
+}
+function readHomeMemoryAll(){
+  try{
+    const v=JSON.parse(localStorage.getItem(LS.home)||'{}');
+    if(!v||typeof v!=='object'||Array.isArray(v))return {};
+    if(v.account)return {[String(v.account)]:v};   // 兼容旧版单条记录
+    return v;
+  }catch(e){return {};}
+}
 
 function localDateKey(){
   const d=new Date();
@@ -2238,7 +2330,8 @@ async function syncDailyRun(){
 }
 setInterval(()=>{renderDailyRun();syncDailyRun();},60000);
 function readHomeMemory(){
-  try{const v=JSON.parse(localStorage.getItem(LS.home)||'null');return v&&typeof v==='object'?v:null;}catch(e){return null;}
+  const all=readHomeMemoryAll();
+  return all[homeMemoryAccount()]||null;
 }
 /* ── 轨迹勾选：整个目录的 .json 都在池里，勾了哪几条就只在这几条里随机 ── */
 let trackFilesCache=[];
@@ -2352,18 +2445,23 @@ function saveHomeMemory(){
   if(!session)return;
   const areas=session.run_areas||[];
   const a=areas[Number($('sel-area').value)];
-  const mem={
+  const all=readHomeMemoryAll();
+  all[homeMemoryAccount()]={
     account:homeMemoryAccount(),
     distance:Number($('in-dist').value),
     speed:$('sel-speed').value,
     area_name:a?String(a.raName||''):'',
   };
-  try{localStorage.setItem(LS.home,JSON.stringify(mem));}catch(e){}
+  try{localStorage.setItem(LS.home,JSON.stringify(all));}catch(e){}
 }
 function restoreHomeMemory(){
   if(!session)return;
   const mem=readHomeMemory();
-  if(!mem||String(mem.account||'')!==homeMemoryAccount())return;
+  if(!mem){
+    const dist=$('in-dist');
+    if(dist&&!dist.disabled)dist.value=4800;
+    return;
+  }
   const dist=Number(mem.distance);
   if(Number.isFinite(dist)&&dist>=1&&dist<=5000)$('in-dist').value=dist;
   if(mem.speed==='fast'||mem.speed==='slow'){
@@ -2388,8 +2486,11 @@ function applySession(){
   $('run-sub').textContent=[session.school,session.className].filter(Boolean).join(' · ')||'已登录';
   $('run-avatar').textContent=name.slice(0,1);
   $('set-account').innerHTML=`<b>${esc(name)}</b>（${esc(session.user||'')}）<br>学校编码 ${esc(session.school_code)} · 跑区 ${(session.run_areas||[]).length} 个`;
+  runOptSchool=String(session.school_code||'');
+  renderRunOptSchools();
   const areas=session.run_areas||[];
-  $('sel-area').innerHTML=areas.map((a,i)=>`<option value="${i}">${esc(a.raName||'跑区 '+(i+1))}</option>`).join('')||'<option value="—">无可用跑区</option>';
+  const schoolName=currentSchoolName();
+  $('sel-area').innerHTML=areas.map((a,i)=>`<option value="${i}">${esc(areaLabel(schoolName,a.raName||'跑区 '+(i+1)))}</option>`).join('')||'<option value="—">无可用跑区</option>';
   $('dr-area').innerHTML=$('sel-area').innerHTML;
   renderMultiAreaOptions();
   if(areas.length)areaChanged();
@@ -2470,8 +2571,9 @@ try{
 function renderMultiAreaOptions(){
   const sel=$('multi-area-mode');if(!sel)return;
   const areas=(session?.run_areas||[]).map(a=>a.raName||'').filter(Boolean);
+  const schoolName=currentSchoolName();
   const prev=sel.value;
-  sel.innerHTML=areas.map((name,i)=>`<option value="${i}">${esc(name)}</option>`).join('')
+  sel.innerHTML=areas.map((name,i)=>`<option value="${i}">${esc(areaLabel(schoolName,name))}</option>`).join('')
     +'<option value="__random__">随机跑区</option>';
   const current=(session?.run_areas||[])[Number($('sel-area').value)];
   const fallback=current?.raName?String((session.run_areas||[]).findIndex(a=>a.raName===current.raName)):'0';
@@ -2481,7 +2583,7 @@ function renderMultiAreaOptions(){
 function areaChanged(){
   const a=(session?.run_areas||[])[Number($('sel-area').value)];
   if(!a)return;
-  $('kv-area').textContent=a.raName||'—';
+  $('kv-area').textContent=areaLabel(currentSchoolName(),a.raName||'—');
   $('kv-face').textContent=a.runFaceStatus==='Y'?'需要':'免';
   const min=Number(a.raSingleMileageMin||2),max=Number(a.raSingleMileageMax||3);
   $('kv-target').textContent=min+'~'+max+' km';
@@ -2580,16 +2682,29 @@ function nearestDrPointIndex(lng,lat){
 function renderDrHealthMarkers(){
   if(!drMap)return;
   drClearHealthMarkers();
+  const seen=new Set();
   drHealthMarkers=drHealthDefects.slice(0,100).map(d=>{
-    const lon=Number(d.lon),lat=Number(d.lat);
+    let lon=Number(d.lon),lat=Number(d.lat);
     if(!Number.isFinite(lon)||!Number.isFinite(lat))return null;
+    // 收束点后端给的是两段之间的中点；红圈要落在实际轨迹点上，
+    // 否则用户右键删除时对不上“最近的点”。
+    let idx=nearestDrPointIndex(lon,lat);
+    if(idx>=0){
+      if(seen.has(idx))return null;   // 同一轨迹点只保留一个红圈
+      seen.add(idx);
+      lon=drPoints[idx][0];lat=drPoints[idx][1];
+    }
+    const gap=Number(d.gap_m);
+    const title=Number.isFinite(gap)
+      ? `收束点：两侧约 ${gap.toFixed(2)} 米，右键删除该轨迹点`
+      : '收束点：右键删除最近的轨迹点';
     const m=mkMarker({
       position:[lon,lat],
-      content:'<div class="dr-health-dot" title="收束点：右键可删除最近的轨迹点"></div>',
-      offset:{x:-10,y:-10},bubble:true,
+      content:`<div class="dr-health-dot" title="${title}"></div>`,
+      offset:{x:-11,y:-11},bubble:true,
       onContextMenu:(x,y)=>{
-        const idx=nearestDrPointIndex(lon,lat);
-        if(idx>=0)showDrPointMenu(idx,x,y);
+        const target=idx>=0?idx:nearestDrPointIndex(lon,lat);
+        if(target>=0)showDrPointMenu(target,x,y);
       },
     });
     drMap.add(m);return m;
@@ -2597,8 +2712,10 @@ function renderDrHealthMarkers(){
 }
 async function refreshRouteHealth(){
   const box=$('draw-health'); if(!box)return;
+  const serial=++drHealthQuerySerial;
   try{
     const r=await call('route_health',{});
+    if(serial!==drHealthQuerySerial)return;   // 旧请求不能覆盖当前轨迹的红圈
     const all=(r&&r.tracks)||[];
     const school=String(session?.school_code||'');
     const area=(session?.run_areas||[])[Number($('dr-area')?.value)];
@@ -2625,9 +2742,12 @@ async function refreshRouteHealth(){
     const more=bad.length>1?'（另有 '+(bad.length-1)+' 条）':'';
     box.hidden=false;
     box.textContent='\u26a0 '+first.school+'/'+first.name+' 在 ('+d.lon+', '+d.lat+') 处两侧只隔 '+d.gap_m
-      +' 米，模拟时几条轨迹会在那里挤成一束；地图上的红点是收束点，可右键删除最近的轨迹点'+more;
+      +' 米，模拟时几条轨迹会在那里挤成一束；地图上的红圈会落在实际轨迹点上，可右键删除该点'+more;
     renderDrHealthMarkers();
-  }catch(e){box.hidden=true;drClearHealthMarkers();}
+  }catch(e){
+    if(serial!==drHealthQuerySerial)return;
+    box.hidden=true;drClearHealthMarkers();
+  }
 }
 
 const RING_C=326;                       // 圆环周长（r=52 的 2πr），和 CSS 里的 dasharray 一致
@@ -2836,7 +2956,7 @@ function renderMonth(){
     const ok=r.isQualified==='1',why=ok?'':recReason(r);
     return `<div class="rec" data-r="${i}">
       <div class="ic">🏃</div>
-      <div class="m"><small>${esc(r.endTime||r.recordEndTime||'')}</small><b>${esc(r.recordMileage??'—')} km</b><span class="ra">📋 ${esc(r.raName||'')}</span>${why?`<span class="why">不合格原因：${esc(why)}</span>`:(ok?'':`<span class="why muted" data-reason-for="${i}">不合格原因读取中…</span>`)}</div>
+      <div class="m"><small>${esc(r.endTime||r.recordEndTime||'')}</small><b>${esc(r.recordMileage??'—')} km</b><span class="ra">📋 ${esc(areaLabel(currentSchoolName(),r.raName||''))}</span>${why?`<span class="why">不合格原因：${esc(why)}</span>`:(ok?'':`<span class="why muted" data-reason-for="${i}">不合格原因读取中…</span>`)}</div>
       <span class="stamp ${ok?'ok':'no'}">${ok?'达 标':'不达标'}</span>
     </div>`;
   }).join('');
@@ -3085,18 +3205,21 @@ function updateFaceHint(){
 }
 function updateHomeFace(){
   const sel=$('home-face-select');if(!sel)return;
-  sel.innerHTML=faceProfiles.map(p=>`<option value="${esc(p.name)}">${esc(p.name)} · ${p.photos.length}张</option>`).join('')
-    ||'<option value="">未选择</option>';
-  sel.value=faceActive||'';
-  sel.disabled=!faceProfiles.length;
-  sel.title=faceActive?'当前人脸方案：'+faceActive:'未选择人脸方案，去设置里新建';
+  const a=currentAccountRow();
+  const bound=String((a&&a.face_profile)||(session&&session.face_profile)||'');
+  if(!session){
+    sel.innerHTML='<option value="">人脸：未登录</option>';
+    sel.title='登录后按账号绑定显示';
+  }else if(bound){
+    sel.innerHTML=`<option value="${esc(bound)}">人脸：${esc(bound)}</option>`;
+    sel.title='当前账号已绑定人脸方案：'+bound+'（以设置→多账号管理为准）';
+  }else{
+    sel.innerHTML='<option value="">人脸：未关联</option>';
+    sel.title='当前账号未关联人脸，请到设置→多账号管理绑定';
+  }
+  sel.value=bound||'';
+  sel.disabled=true;
 }
-$('home-face-select').addEventListener('change',async()=>{
-  const name=$('home-face-select').value;
-  if(!name)return;
-  try{const r=await call('face_profile_select',{name});faceActive=r.active;await renderFaces();updateFaceHint();}
-  catch(e){$('face-hint').textContent=e.message;}
-});
 async function refreshFaceCount(){
   try{const r=await call('face_list',{profile:faceActive});faceCount=(r&&r.photos?r.photos.length:0);}catch(e){}
 }
@@ -3195,11 +3318,8 @@ function readSyncIds(){
   let ids=localSyncIds();
   if(ids===null){const active=activeAccountId();ids=active?[active]:[];}
   const filtered=[...new Set(ids.filter(id=>valid.has(id)))];
-  // 当前登录账号永远优先：它没被勾选时，不能继续跑旧勾选账号。
   const active=activeAccountId();
   if(!multiEnabled())return active?[active]:[];
-  if(active&&!filtered.includes(active))return [active];
-  if(ids.length>0&&filtered.length===0){return active?[active]:[];}
   return filtered;
 }
 function saveSyncIds(ids){
@@ -3216,8 +3336,8 @@ function syncGapRange(){
     const n=Number(raw);
     return Number.isFinite(n)?Math.max(0,Math.min(3600,Math.round(n))):fallback;
   };
-  const savedMin=Number(runOpts&&runOpts.multi_gap_min_seconds);
-  const savedMax=Number(runOpts&&runOpts.multi_gap_max_seconds);
+  const savedMin=runOpts&&runOpts.multi_gap_min_seconds!=null?Number(runOpts.multi_gap_min_seconds):10;
+  const savedMax=runOpts&&runOpts.multi_gap_max_seconds!=null?Number(runOpts.multi_gap_max_seconds):30;
   let lo=readGap('multi-gap-min',Number.isFinite(savedMin)&&savedMin>=0?savedMin:10);
   let hi=readGap('multi-gap-max',Number.isFinite(savedMax)&&savedMax>=0?savedMax:30);
   if(lo>hi)[lo,hi]=[hi,lo];
@@ -3234,7 +3354,7 @@ function updateSyncHint(){
   }
   const n=readSyncIds().length;
   el.textContent=n
-    ?`已勾选 ${n} 个账号；主页点「开始跑步」会在 ${lo}~${hi} 秒之间随机取一个间隔错开，当前账号始终参与。`
+    ?`已勾选 ${n} 个账号；主页点「开始跑步」会在 ${lo}~${hi} 秒之间随机取一个间隔错开。`
     :`还没有勾选账号；勾选后主页「开始跑步」会在 ${lo}~${hi} 秒之间随机错开。`;
 }
 try{
@@ -3281,6 +3401,12 @@ function setAccountStatus(id,state,text){
   const box=document.querySelector(`.acc-status[data-status-id="${id}"]`);
   if(box){box.className='acc-status '+(state||'');box.textContent=text||'';box.title=text||'';}
 }
+function accountGender(a){
+  const raw=String(a&&a.sex||'').trim();
+  if(raw==='1'||raw.includes('男'))return 'male';
+  if(raw==='2'||raw.includes('女'))return 'female';
+  return '';
+}
 function renderSyncAccounts(){
   const list=$('account-sync-list');if(!list)return;
   if(!accountRows.length){
@@ -3289,18 +3415,21 @@ function renderSyncAccounts(){
   }
   const active=activeAccountId(), selected=new Set(readSyncIds());
   list.innerHTML=accountRows.map(a=>{
-    const id=String(a.id),bound=String(a.face_profile||'');
-    return `<div class="account-sync-row${id===active?' active':''}"><label class="acc-pick"><input type="checkbox" data-sync-id="${esc(id)}"${selected.has(id)?' checked':''}><span class="who"><b>${esc(a.real_name||a.user)}${id===active?' · 当前':''}</b><small>学号 ${esc(a.user)} · ${esc(a.school||a.school_code)}</small></span></label><div class="acc-face"><span>人脸</span><select data-face-select="${esc(id)}">${faceOptionsFor(bound)}</select><button type="button" class="m-btn sm" data-face-bind="${esc(id)}">绑定</button></div><div class="acc-status ${statusFor(id).state}" data-status-id="${esc(id)}" title="${esc(statusFor(id).text)}">${esc(statusFor(id).text)}</div></div>`;
+    const id=String(a.id),faceBound=String(a.face_profile||'');
+    const gender=accountGender(a);
+    const genderTag=gender?`<span class="gender-tag ${gender}">${gender==='male'?'男':'女'}</span>`:'<span class="gender-tag">未知</span>';
+    const runBound=String(a.bound_ra_name||'');
+    const distance=Number(a.distance_m||0);
+    const schoolName=schoolNameForAccount(a);
+    const areas=Array.isArray(a.run_areas)?a.run_areas:[];
+    const areaNames=areas.map(x=>String(x.raName||'')).filter(Boolean);
+    if(runBound&&!areaNames.includes(runBound))areaNames.push(runBound);
+    const areaOpts='<option value="">跟随批量跑区</option>'+areaNames.map(name=>`<option value="${esc(name)}"${name===runBound?' selected':''}>${esc(areaLabel(schoolName,name))}</option>`).join('');
+    return `<div class="account-sync-row${id===active?' active':''}"><label class="acc-pick"><input type="checkbox" data-sync-id="${esc(id)}"${selected.has(id)?' checked':''}><span class="who"><b>${esc(a.real_name||a.user)}${genderTag}${id===active?' · 当前':''}</b><small>学号 ${esc(a.user)} · ${esc(a.school||a.school_code)}</small></span></label><div class="acc-face"><span>人脸</span><select data-face-select="${esc(id)}">${faceOptionsFor(faceBound)}</select><button type="button" class="m-btn sm" data-face-bind="${esc(id)}">绑定</button></div><div class="acc-runcfg"><span>跑区</span><select data-run-area="${esc(id)}">${areaOpts}</select><input data-run-distance="${esc(id)}" type="number" min="0" max="5000" step="10" value="${distance||''}" placeholder="跟随主页" title="0 或留空=跟随主页距离"><button type="button" class="m-btn sm" data-run-save="${esc(id)}">保存</button></div><div class="acc-status ${statusFor(id).state}" data-status-id="${esc(id)}" title="${esc(statusFor(id).text)}">${esc(statusFor(id).text)}</div></div>`;
   }).join('');
   initGlassSelects(list);
   list.querySelectorAll('input[data-sync-id]').forEach(cb=>cb.addEventListener('change',()=>{
     const ids=[...list.querySelectorAll('input[data-sync-id]:checked')].map(x=>x.dataset.syncId);
-    const active=activeAccountId();
-    if(active&&!ids.includes(active)){
-      ids.push(active);
-      const box=list.querySelector(`input[data-sync-id="${active}"]`);
-      if(box)box.checked=true;
-    }
     saveSyncIds(ids);
     accountRows.forEach(a=>a.sync_selected=ids.includes(String(a.id)));
     updateSyncHint();
@@ -3318,6 +3447,7 @@ function renderSyncAccounts(){
       const r=await call('account_face_bind',{id,profile});
       if(r&&Array.isArray(r.accounts))accountRows=r.accounts;
       renderSyncAccounts();
+      applyHomeAccountBindings();
       const st=$('account-state');
       if(st)st.textContent=profile?`已把账号绑定到人脸方案「${profile}」。`:'已解绑该账号的人脸方案。';
     }catch(e){
@@ -3325,9 +3455,60 @@ function renderSyncAccounts(){
       const st=$('account-state');if(st)st.textContent='人脸绑定失败：'+e.message;
     }
   }));
+  list.querySelectorAll('button[data-run-save]').forEach(btn=>btn.addEventListener('click',async()=>{
+    const id=btn.dataset.runSave;
+    const sel=list.querySelector(`select[data-run-area="${id}"]`);
+    const inp=list.querySelector(`input[data-run-distance="${id}"]`);
+    const raName=sel?sel.value:'';
+    const distance=Math.max(0,Math.min(5000,Math.round(Number(inp&&inp.value)||0)));
+    const old=btn.textContent;
+    btn.disabled=true;btn.textContent='保存中…';
+    try{
+      const r=await call('account_run_config',{id,ra_name:raName,distance_m:distance});
+      if(r&&Array.isArray(r.accounts))accountRows=r.accounts;
+      renderSyncAccounts();
+      applyHomeAccountBindings();
+      const st=$('account-state');
+      const row=accountRows.find(x=>String(x.id)===String(id));
+      const label=raName?areaLabel(schoolNameForAccount(row),raName):'跟随批量';
+      if(st)st.textContent=`已保存该账号：跑区「${label}」，距离 ${distance||'跟随主页'}`;
+    }catch(e){
+      btn.disabled=false;btn.textContent=old;
+      const st=$('account-state');if(st)st.textContent='跑区/距离保存失败：'+e.message;
+    }
+  }));
+  list.querySelectorAll('select[data-run-area],input[data-run-distance]').forEach(el=>{
+    el.addEventListener('change',()=>{
+      const id=el.dataset.runArea!==undefined?el.dataset.runArea:el.dataset.runDistance;
+      const btn=list.querySelector(`button[data-run-save="${id}"]`);
+      if(btn)btn.click();
+    });
+  });
   updateSyncHint();
   applyMultiEnabled();
 }
+function applyAccountBulk(kind){
+  const all=accountRows.map(a=>String(a.id));
+  const current=new Set(readSyncIds());
+  let ids=[];
+  if(kind==='all')ids=all;
+  else if(kind==='invert')ids=all.filter(id=>!current.has(id));
+  else if(kind==='male')ids=accountRows.filter(a=>accountGender(a)==='male').map(a=>String(a.id));
+  else if(kind==='female')ids=accountRows.filter(a=>accountGender(a)==='female').map(a=>String(a.id));
+  saveSyncIds(ids);
+  accountRows.forEach(a=>a.sync_selected=ids.includes(String(a.id)));
+  updateSyncHint();
+  renderSyncAccounts();
+  const st=$('account-state');
+  if(st)st.textContent=ids.length?`已选择 ${ids.length} 个账号。`:'已清空账号选择。';
+  call('account_sync_save',{ids}).then(r=>{if(r&&Array.isArray(r.accounts))accountRows=r.accounts;}).catch(e=>{
+    if(st)st.textContent='勾选保存失败：'+e.message;
+  });
+}
+$('account-bulk').addEventListener('click',e=>{
+  const btn=e.target.closest('button[data-bulk]');if(!btn)return;
+  applyAccountBulk(btn.dataset.bulk);
+});
 async function preflightMulti(){
   if(!session)return;
   const btn=$('btn-multi-preflight'),state=$('account-state');
@@ -3377,26 +3558,17 @@ async function loadAccounts(){
   try{const fp=await call('face_profiles_status');faceProfiles=fp.profiles||[];faceActive=fp.active||faceActive;}catch(e){}
   renderFaceBindings();
   await hydrateSyncSelection();
-  // 切换/登录后如果当前账号不在勾选列表里，勾选列表自动收拢到当前账号，
-  // 避免“切换了账号但开始跑步还在跑上一批勾选账号”。
-  const activeNow=activeAccountId();
-  const selectedNow=localSyncIds();
-  if(activeNow&&(!selectedNow||!selectedNow.includes(activeNow))){
-    saveSyncIds([activeNow]);
-    try{
-      const syncSaved=await call('account_sync_save',{ids:[activeNow]});
-      if(syncSaved&&Array.isArray(syncSaved.accounts))accountRows=syncSaved.accounts;
-    }catch(e){}
-  }
   updateHomeAccount();
   renderSyncAccounts();
+  renderRunOptSchools();
   const a=accountRows.find(x=>session&&String(x.school_code)===String(session.school_code)&&String(x.user)===String(session.user));
   box.innerHTML=a
     ? `<b>${esc(a.real_name||a.user)}</b> · 学号 ${esc(a.user)}<br>${esc(a.device_name)} · ${a.has_password?'已存密码':'仅保存登录态'}`
     : '暂无当前账号';
   const del=$('btn-account-delete-current');if(del)del.disabled=!a;
   const [gapLo,gapHi]=syncGapRange();
-  $('account-state').textContent='已保存 '+accountRows.length+' 个账号；同步跑按 '+gapLo+'~'+gapHi+' 秒区间随机错峰，当前账号始终参与。';
+  $('account-state').textContent='已保存 '+accountRows.length+' 个账号；同步跑按 '+gapLo+'~'+gapHi+' 秒区间随机错峰。';
+  applyHomeAccountBindings();
 }
 let accountSwitchSerial=0;
 async function switchAccount(id,ctrl){
@@ -3657,14 +3829,13 @@ function drClearHealthMarkers(){
   drHealthMarkers=[];
 }
 function drDropHealthNear(lng,lat){
-  // 删点时只移除离该点最近的一个收束标记，保留其他冲突点。
-  let best=-1,bestD=Infinity;
+  // 红圈已经吸附到实际轨迹点；删除该点时，把吸附到同一位置的冲突一起移除。
   const cos=Math.cos(lat*Math.PI/180);
-  drHealthDefects.forEach((d,i)=>{
-    const dx=(Number(d.lon)-lng)*cos,dy=Number(d.lat)-lat,dist=dx*dx+dy*dy;
-    if(Number.isFinite(dist)&&dist<bestD){bestD=dist;best=i;}
+  drHealthDefects=drHealthDefects.filter(d=>{
+    const dx=(Number(d.lon)-lng)*cos,dy=Number(d.lat)-lat;
+    const dist=dx*dx+dy*dy;
+    return !(Number.isFinite(dist)&&dist<=5e-8);   // 约 13 米内视为同一个点
   });
-  if(best>=0&&bestD<=1.2e-7)drHealthDefects.splice(best,1);
   if(!drHealthDefects.length){drInvalidateHealth();return;}
   renderDrHealthMarkers();
   const box=$('draw-health');
@@ -3674,6 +3845,7 @@ function drDropHealthNear(lng,lat){
   }
 }
 function drInvalidateHealth(){
+  drHealthQuerySerial++;
   drHealthDefects=[];
   drClearHealthMarkers();
   const box=$('draw-health');if(box){box.hidden=true;box.textContent='';}
@@ -3955,6 +4127,7 @@ $('btn-logout').addEventListener('click',async()=>{
 
 /* ── 跑步参数：配速 / 步频 / 步幅 + 拟真风格 ── */
 let runOpts=null;
+let runOptSchool='';
 // 必须等 runOpts 初始化后再同步开关，否则 syncGapRange() 会在 TDZ 中访问 runOpts，
 // 直接抛 Uncaught ReferenceError，导致 QWebEngine 页面进不去。
 applyMultiEnabled();
@@ -4035,7 +4208,7 @@ function readRunOptions(){
     updateSyncHint();
     try{
       const base=runOpts||RUN_OPT_DEFAULT;
-      const saved=await call('run_options_save',{...base,multi_gap_min_seconds:lo,multi_gap_max_seconds:hi});
+      const saved=await call('run_options_save',{...base,school_code:runOptSchool||session&&session.school_code||'',multi_gap_min_seconds:lo,multi_gap_max_seconds:hi});
       runOpts=saved;
       const st=$('account-state');if(st)st.textContent=`多账号错峰区间已保存为 ${saved.multi_gap_min_seconds}~${saved.multi_gap_max_seconds} 秒。`;
     }catch(e){
@@ -4043,9 +4216,36 @@ function readRunOptions(){
     }
   });
 });
+function runOptSchoolLabel(code){
+  code=String(code||'');
+  const a=accountRows.find(x=>String(x.school_code||'')===code);
+  const name=(a&&(a.school||a.school_name))||(session&&String(session.school_code||'')===code?session.school:'')||'';
+  return name?`${name}（${code}）`:(code?`学校 ${code}`:'未选择学校');
+}
+function renderRunOptSchools(){
+  const sel=$('run-opt-school');
+  if(!sel)return;
+  const map=new Map();
+  if(session&&session.school_code)map.set(String(session.school_code),session.school||'');
+  for(const a of accountRows){
+    const code=String(a.school_code||'');
+    if(code&&!map.has(code))map.set(code,a.school||a.school_name||'');
+  }
+  if(runOptSchool&&!map.has(String(runOptSchool)))map.set(String(runOptSchool),'');
+  if(!runOptSchool)runOptSchool=String((session&&session.school_code)||[...map.keys()][0]||'');
+  sel.innerHTML=[...map.entries()].sort((a,b)=>(a[1]||a[0]).localeCompare(b[1]||b[0],'zh'))
+    .map(([code,name])=>`<option value="${esc(code)}">${esc(name?`${name}（${code}）`:`学校 ${code}`)}</option>`).join('')
+    ||'<option value="">暂无学校</option>';
+  sel.value=runOptSchool||'';
+  const hint=$('run-opt-hint');
+  if(hint)hint.textContent=`当前编辑：${runOptSchoolLabel(runOptSchool)}。各学校参数独立保存，切换学校不会影响其他学校。`;
+}
 async function loadRunOptions(fill){
   try{
-    const o=await call('run_options_get');
+    const code=String(runOptSchool||(session&&session.school_code)||'');
+    runOptSchool=code;
+    renderRunOptSchools();
+    const o=await call('run_options_get',{school_code:code});
     runOpts=o;
     if($('multi-gap-min')&&o.multi_gap_min_seconds!=null){
       $('multi-gap-min').value=Math.max(0,Math.min(3600,Number.isFinite(Number(o.multi_gap_min_seconds))?Number(o.multi_gap_min_seconds):10));
@@ -4056,10 +4256,15 @@ async function loadRunOptions(fill){
   }
   catch(e){if(fill)runOptNote('读取失败：'+esc(e.message));}
 }
+$('run-opt-school').addEventListener('change',async()=>{
+  runOptSchool=$('run-opt-school').value||'';
+  renderRunOptSchools();
+  await loadRunOptions(true);
+});
 $('btn-run-opt-save').addEventListener('click',async()=>{
   const btn=$('btn-run-opt-save');btn.disabled=true;btn.textContent='保存中…';
   try{
-    const o=await call('run_options_save',readRunOptions());
+    const o=await call('run_options_save',{...readRunOptions(),school_code:runOptSchool||session&&session.school_code||''});
     fillRunOptions(o,'已保存，下一次跑步就按这套参数生成。');
   }catch(e){runOptNote('保存失败：'+esc(e.message),'err');}
   finally{btn.disabled=false;btn.textContent='保存参数';}
@@ -4067,7 +4272,7 @@ $('btn-run-opt-save').addEventListener('click',async()=>{
 $('btn-run-opt-reset').addEventListener('click',async()=>{
   const btn=$('btn-run-opt-reset');btn.disabled=true;btn.textContent='恢复中…';
   try{
-    const o=await call('run_options_save',RUN_OPT_DEFAULT);
+    const o=await call('run_options_save',{...RUN_OPT_DEFAULT,school_code:runOptSchool||session&&session.school_code||''});
     fillRunOptions(o,'已恢复默认参数。');
   }catch(e){runOptNote('恢复失败：'+esc(e.message),'err');}
   finally{btn.disabled=false;btn.textContent='恢复默认';}

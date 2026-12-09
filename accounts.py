@@ -73,11 +73,18 @@ class Store:
             "school_code": str(row.get("school_code") or ""),
             "school": str(row.get("school") or ""),
             "real_name": str(row.get("realName") or row.get("real_name") or ""),
+            "sex": str(row.get("sex") or ""),
             "device_name": str(row.get("device_name") or ""),
             "uuid": str(row.get("uuid") or ""),
             "has_password": bool(row.get("password_protected")),
             "face_profile": str(row.get("face_profile") or ""),
             "sync_selected": bool(row.get("sync_selected")),
+            "bound_ra_name": str(row.get("bound_ra_name") or ""),
+            "distance_m": int(row.get("distance_m") or 0),
+            "run_areas": [
+                {"raName": str(a.get("raName") or ""), "id": str(a.get("id") or "")}
+                for a in (row.get("run_areas") or []) if isinstance(a, dict)
+            ],
             "updated_at": str(row.get("updated_at") or ""),
         }
 
@@ -159,6 +166,8 @@ class Store:
                 # 登录/切换只刷新会话，不覆盖账号级的绑定与勾选
                 row["face_profile"] = str(old.get("face_profile") or "")
                 row["sync_selected"] = bool(old.get("sync_selected"))
+                row["bound_ra_name"] = str(old.get("bound_ra_name") or "")
+                row["distance_m"] = int(old.get("distance_m") or 0)
                 rows[rows.index(old)] = row
             else:
                 rows.append(row)
@@ -182,6 +191,8 @@ class Store:
             "token": token,
             "run_areas": row.get("run_areas") or [],
             "face_profile": str(row.get("face_profile") or ""),
+            "bound_ra_name": str(row.get("bound_ra_name") or ""),
+            "distance_m": int(row.get("distance_m") or 0),
         }
         for key_name in _PROFILE_KEYS:
             session[key_name] = row.get(key_name) or ""
@@ -218,6 +229,28 @@ class Store:
             row["face_profile"] = str(profile or "").strip()
             self._write(rows)
             return {"ok": True, "id": row["id"], "face_profile": row["face_profile"]}
+
+    def set_run_config(self, key: str, ra_name: str, distance_m: int) -> dict[str, Any]:
+        """绑定账号跑区与单次距离；ra_name 为空=跟随批量跑区，distance=0=跟随主页。"""
+        ra_name = str(ra_name or "").strip()
+        try:
+            distance = int(distance_m or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("单账号距离必须是 0~5000 的整数") from exc
+        if not 0 <= distance <= 5000:
+            raise ValueError("单账号距离必须是 0~5000 的整数")
+        with self._lock:
+            rows = self._read()
+            row = self._find(rows, key)
+            areas = row.get("run_areas") if isinstance(row.get("run_areas"), list) else []
+            names = {str(a.get("raName") or "") for a in areas if isinstance(a, dict)}
+            if ra_name and ra_name not in names:
+                raise ValueError("这个账号没有该跑区，请先切换账号刷新跑区列表")
+            row["bound_ra_name"] = ra_name
+            row["distance_m"] = distance
+            row["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            self._write(rows)
+            return {"ok": True, "id": row["id"], "bound_ra_name": ra_name, "distance_m": distance}
 
     def rename_face_profile(self, old: str, new: str) -> int:
         """人脸方案改名后同步账号绑定，返回改动数量。"""
@@ -302,6 +335,10 @@ def remove(key: str) -> dict[str, Any]:
 
 def set_face_profile(key: str, profile: str) -> dict[str, Any]:
     return _default.set_face_profile(key, profile)
+
+
+def set_run_config(key: str, ra_name: str, distance_m: int) -> dict[str, Any]:
+    return _default.set_run_config(key, ra_name, distance_m)
 
 
 def rename_face_profile(old: str, new: str) -> int:

@@ -366,7 +366,7 @@ async def api_preflight(req: PreflightRequest) -> dict:
     全程只读本地轨迹文件，不发任何请求——验证参数、跑区、成绩区间是不是自洽的，
     比真跑一次再被平台判异常划算。
     """
-    options = load_run_options()
+    options = load_run_options(req.school_code)
     distance = max(400, min(5000, int(req.distance or 2000)))
     seed = int(req.seed) if req.seed is not None else random.randint(1, 2**31 - 1)
     pace_range = tuple(options["pace_range_min_per_km"])
@@ -701,7 +701,7 @@ async def api_yun_run(req: YunRunRequest):
 
     # 拟真风格：本次请求没带就用「设置 → 跑步参数」里存的那份（界面/命令行/计划共用一套）；
     # 只带了一部分就按本机那份补齐，日志里看到的就是最终生效的值
-    options = load_run_options()
+    options = load_run_options(req.school_code)
     style = req.style if req.style is not None else options["style"]
     if style:
         try:
@@ -883,7 +883,10 @@ async def api_multi_preflight(req: MultiPreflightRequest):
             profile, face_count = _multi_face_pool(session)
             item["face_profile"] = profile
             item["face_count"] = face_count
-            if area_mode == "random":
+            bound = str(session.get("bound_ra_name") or "").strip()
+            custom_distance = int(session.get("distance_m") or 0)
+            item["distance_m"] = custom_distance if 1 <= custom_distance <= 5000 else int(req.target_distance)
+            if area_mode == "random" and not bound:
                 # 随机跑区：优先从「有轨迹文件」的候选跑区里抽。
                 candidates = [a for a in areas
                               if _multi_track_files(item["school_code"], str(a.get("raName") or "").strip())]
@@ -905,7 +908,7 @@ async def api_multi_preflight(req: MultiPreflightRequest):
                 if needs_face and face_count <= 0:
                     raise AppError("可跑候选跑区需要刷脸，但账号没有可用的人脸照片")
             else:
-                area = _pick_multi_area(areas, wanted_area, "single")
+                area = _pick_multi_area(areas, bound or wanted_area, "single")
                 name = str(area.get("raName") or "").strip()
                 files = _multi_track_files(item["school_code"], name)
                 item["ra_name"] = name
@@ -972,29 +975,42 @@ async def api_multi_run(req: MultiRunRequest):
             item["user"] = str(session.get("user") or "")
             item["school_code"] = str(session.get("school_code") or "")
             areas = session.get("run_areas") or []
-            area = _pick_multi_area(areas, wanted_area, area_mode, item["school_code"])
+            bound = str(session.get("bound_ra_name") or "").strip()
+            if bound:
+                area = next((a for a in areas if isinstance(a, dict)
+                             and str(a.get("raName") or "").strip() == bound), None)
+                if not area:
+                    raise AppError(f"账号绑定的跑区「{bound}」已不存在，请在多账号管理里重新选择")
+            else:
+                area = _pick_multi_area(areas, wanted_area, area_mode, item["school_code"])
             if not area:
                 raise AppError("该账号没有可用跑区，请先切换账号刷新跑区")
-            ra_name = str(area.get("raName") or wanted_area)
+            ra_name = str(area.get("raName") or (bound or wanted_area))
             item["ra_name"] = ra_name
+            custom_distance = int(session.get("distance_m") or 0)
+            target_distance = custom_distance if 1 <= custom_distance <= 5000 else int(req.target_distance)
+            item["target_distance"] = target_distance
+            school_options = load_run_options(item["school_code"])
+            item["_gap_min"] = float(school_options.get("multi_gap_min_seconds") or 10)
+            item["_gap_max"] = float(school_options.get("multi_gap_max_seconds") or 30)
             item["_req"] = YunRunRequest(
                 user=item["user"],
                 school_code=item["school_code"],
                 uuid=str(session.get("uuid") or ""),
                 device_name=str(session.get("device_name") or ""),
                 token=str(session.get("token") or ""),
-                target_distance=int(req.target_distance),
+                target_distance=target_distance,
                 ra_name=ra_name,
                 fast=bool(req.fast),
-                pace_range_min_per_km=req.pace_range_min_per_km,
-                cadence_range_spm=req.cadence_range_spm,
-                stride_range_m=req.stride_range_m,
-                style=req.style,
+                pace_range_min_per_km=tuple(school_options["pace_range_min_per_km"]),
+                cadence_range_spm=tuple(school_options["cadence_range_spm"]),
+                stride_range_m=tuple(school_options["stride_range_m"]),
+                style=dict(school_options["style"]),
                 face_profile=str(session.get("face_profile") or ""),
-                # 只有"所有账号跑同一个跑区"时，勾选的轨迹才对每个账号都成立；
-                # 随机跑区模式下各账号跑区不同，传了反而会撞到没有这条轨迹的跑区。
+                # 账号绑定跑区时，轨迹应由该账号自己的 track_tags 选择；
+                # 只有“所有账号跑同一个跑区”且未绑定跑区时，才使用请求里的轨迹。
                 track_files=([str(n).strip() for n in req.track_files if str(n).strip()] or None)
-                if area_mode == "single" else None,
+                if area_mode == "single" and not bound else None,
                 vary_metrics=bool(req.vary_metrics),
                 metric_slot=idx,
                 metric_total=len(ids),
@@ -1011,12 +1027,19 @@ async def api_multi_run(req: MultiRunRequest):
         elapsed = 0.0
         for delay_idx, it in enumerate(valid):
             it["_req"].defer = bool(req.fast)
-            # 每个账号独立抽一个间隔，再累计到当前账号；不再使用 delay_idx * 同一个 gap 的等差数列。
+            # 每个账号独立抽一个间隔，再累计到当前账号。
             if delay_idx == 0:
                 interval = 0.0
             else:
-                # gap_seconds 显式固定时保持兼容；区间模式下每个账号独立抽样。
-                interval = float(gap) if req.gap_seconds is not None else float(random.randint(int(round(gap_min)), int(round(gap_max))))
+                # gap_seconds 显式固定时保持兼容；区间模式下按该账号学校的参数独立抽样。
+                if req.gap_seconds is not None:
+                    interval = float(gap)
+                else:
+                    lo = max(0, min(3600, int(round(float(it.get("_gap_min") or gap_min)))))
+                    hi = max(0, min(3600, int(round(float(it.get("_gap_max") or gap_max)))))
+                    if lo > hi:
+                        lo, hi = hi, lo
+                    interval = float(random.randint(lo, hi))
             elapsed += interval
             it["_req"].start_delay_s = elapsed
             try:
@@ -1038,6 +1061,8 @@ async def api_multi_run(req: MultiRunRequest):
 
     for it in items:
         it.pop("_req", None)
+        it.pop("_gap_min", None)
+        it.pop("_gap_max", None)
     return {
         "ok": any(it["ok"] for it in items),
         "fast": bool(req.fast),
@@ -1246,7 +1271,7 @@ async def api_record_import(req: RecordImportRequest) -> dict:
         for i, p in enumerate(points)
     ]}
     report = track_gen.measure_recorded_style(rec)
-    suggestion = track_gen.suggest_style_from_record(report, load_run_options().get("style"))
+    suggestion = track_gen.suggest_style_from_record(report, load_run_options(req.school_code).get("style"))
     saved = ""
     if req.save_track:
         name = (req.ra_name or "我的真实记录").strip()
@@ -1267,6 +1292,7 @@ async def api_record_import(req: RecordImportRequest) -> dict:
 # ── 跑步参数（配速/步频/步幅 + 拟真风格）：本机一份，界面/命令行/计划共用 ──
 
 RUN_OPTIONS_PATH = Path(__file__).resolve().parent / "data" / "run_style.json"
+SCHOOL_RUN_OPTIONS_DIR = Path(__file__).resolve().parent / "data" / "run_schools"
 
 # 出厂默认：配速/步频/步幅对齐"正常跑完 2 km"的实测跑姿（约 7.4 min/km、137 spm、0.98 m），
 # 拟真风格直接取 track_gen.DEFAULT_STYLE——以前这里另写了一套更温和的数字，
@@ -1392,11 +1418,17 @@ def _migrate_factory_defaults(raw) -> Tuple[dict, bool]:
     return raw, False
 
 
-def _write_run_options(options: dict) -> None:
-    RUN_OPTIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = RUN_OPTIONS_PATH.with_suffix(".tmp")
+def _school_options_path(school_code: str) -> Path:
+    safe = re.sub(r"[^0-9A-Za-z_-]+", "_", str(school_code or "").strip())[:64]
+    return SCHOOL_RUN_OPTIONS_DIR / f"{safe or 'default'}.json"
+
+
+def _write_run_options(options: dict, path: Path | None = None) -> None:
+    target = path or RUN_OPTIONS_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".tmp")
     tmp.write_text(_json.dumps(options, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(RUN_OPTIONS_PATH)
+    tmp.replace(target)
 
 
 def _migrate_style_defaults(raw) -> Tuple[dict, bool]:
@@ -1428,14 +1460,19 @@ def _migrate_style_defaults(raw) -> Tuple[dict, bool]:
     return raw, False
 
 
-def load_run_options() -> dict:
-    """读本机跑步参数；没有/损坏就回默认值，不影响跑。"""
+def load_run_options(school_code: str = "") -> dict:
+    """读跑步参数；传入学校编码时优先读该校独立文件，否则回退全局旧文件。"""
+    path = _school_options_path(school_code) if str(school_code or "").strip() else RUN_OPTIONS_PATH
+    used_path = path
+    if str(school_code or "").strip() and not path.is_file():
+        used_path = RUN_OPTIONS_PATH
+        path = RUN_OPTIONS_PATH
     raw = {}
-    if RUN_OPTIONS_PATH.is_file():
+    if path.is_file():
         try:
-            raw = _json.loads(RUN_OPTIONS_PATH.read_text(encoding="utf-8"))
+            raw = _json.loads(path.read_text(encoding="utf-8"))
         except Exception as e:  # noqa: BLE001 - 坏文件不该挡住跑步
-            logger.warning("[run_options] %s 读取失败(%s)，用默认参数", RUN_OPTIONS_PATH.name, e)
+            logger.warning("[run_options] %s 读取失败(%s)，用默认参数", path.name, e)
             raw = {}
     raw, migrated = _migrate_factory_defaults(raw)
     raw, style_migrated = _migrate_style_defaults(raw)
@@ -1445,25 +1482,27 @@ def load_run_options() -> dict:
     except AppError as e:
         logger.warning("[run_options] 参数不合法(%s)，用默认参数", e.detail)
         return _normalize_run_options({})
-    if migrated:
+    if migrated and used_path == RUN_OPTIONS_PATH:
         logger.info(
             "[run_options] 旧出厂参数升级为新默认 配速=%s 步频=%s 步幅=%s",
             options["pace_range_min_per_km"], options["cadence_range_spm"],
             options["stride_range_m"],
         )
         try:
-            _write_run_options(options)
+            _write_run_options(options, used_path)
         except OSError as e:
             logger.warning("[run_options] 升级后写盘失败(%s)，本次仍按新默认跑", e)
     return options
 
 
-def save_run_options(raw) -> dict:
-    """保存跑步参数（界面「设置 → 跑步参数」调这里），返回落盘后的实际值。"""
+def save_run_options(raw, school_code: str = "") -> dict:
+    """保存跑步参数；有学校编码时写入该校独立文件，学校之间互不影响。"""
     options = _normalize_run_options(raw)
-    _write_run_options(options)
+    path = _school_options_path(school_code) if str(school_code or "").strip() else RUN_OPTIONS_PATH
+    _write_run_options(options, path)
     logger.info(
-        "[run_options] 已保存 配速=%s 步频=%s 步幅=%s 多账号错峰=%s~%ss 风格=%s",
+        "[run_options] 已保存 school=%s 配速=%s 步频=%s 步幅=%s 多账号错峰=%s~%ss 风格=%s",
+        school_code or "global",
         options["pace_range_min_per_km"], options["cadence_range_spm"],
         options["stride_range_m"], options["multi_gap_min_seconds"],
         options["multi_gap_max_seconds"], options["style"],
