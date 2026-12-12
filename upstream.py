@@ -599,6 +599,7 @@ async def yun_run(
     face_image_paths: Optional[List[str]] = None,
     track_files: Optional[List[str]] = None,   # 界面勾选的轨迹；空 = 该跑区全部
     lane_m: float = 0.0,                       # 多账号同跑时的车道偏移（沿法向，米）
+    replay_points: Optional[List[dict]] = None,   # 真机回放：临时点集（不落盘、不进轨迹池）
 ) -> dict | None:
     t0 = time.monotonic()
     logger.info(
@@ -725,6 +726,8 @@ async def yun_run(
         track_files=track_files,
         lane_m=lane_m,
     )
+    if replay_points:
+        gen_kwargs["replay_points"] = replay_points
     if stride_range is not None:
         gen_kwargs["stride_range"] = stride_range
     logger.info("[yun_run] [轨迹] 跑区=%s 勾选=%s", ra_name,

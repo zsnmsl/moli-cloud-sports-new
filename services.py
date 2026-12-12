@@ -540,6 +540,42 @@ class LoginRequest(BaseModel):
     remember: bool = False          # 勾了就本机加密存一份，供计划任务自动重登
 
 
+# 真机回放是临时数据：只放在进程内存里（key = 学校:学号），
+# 进程重启就没了，也不会污染 data/tracks 里的轨迹池。
+_REPLAY_CACHE: dict[str, dict] = {}
+
+
+def _replay_key(school_code: Any, user: Any) -> str:
+    return f"{str(school_code or '').strip()}:{str(user or '').strip()}"
+
+
+def replay_points_for(school_code: Any, user: Any) -> Optional[list]:
+    item = _REPLAY_CACHE.get(_replay_key(school_code, user))
+    return list(item.get("points") or []) if item else None
+
+
+def replay_clear(school_code: Any, user: Any) -> None:
+    _REPLAY_CACHE.pop(_replay_key(school_code, user), None)
+
+
+def _purge_legacy_replay_tracks(school_code: str) -> int:
+    """删掉旧版留在轨迹池里的「真机回放 ...*」文件（那版会持久化，属于历史包袱）。"""
+    folder = Path(track_gen.DEFAULT_TRACKS_DIR) / str(school_code or "").strip()
+    if not folder.is_dir():
+        return 0
+    removed = 0
+    for path in folder.glob("真机回放*"):
+        try:
+            if path.is_file():
+                path.unlink()
+                removed += 1
+        except OSError:
+            pass
+    if removed:
+        logger.info("[/record/import] 清掉 %d 个旧版遗留的回放轨迹文件（%s）", removed, folder)
+    return removed
+
+
 class YunRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -565,6 +601,8 @@ class YunRunRequest(BaseModel):
     defer: bool = False                 # 多账号快速模式：也转成后台任务，便于轮询进度
     # 多账号同跑时的车道偏移（沿法向，米）：由批量入口按序号对称分配，单跑为 0
     lane_m: float = 0.0
+    # 真机回放：用内存里那份临时点集生成（不读轨迹池、不落盘）
+    use_replay: bool = False
 
 
 class MultiRunRequest(BaseModel):
@@ -573,6 +611,7 @@ class MultiRunRequest(BaseModel):
 
     ids: list[str]
     target_distance: int
+    replay: bool = False               # 本次开跑使用内存里的真机回放（临时数据）
     ra_name: str = ""
     area_mode: str = "single"          # single=当前跑区；random=每个账号从自己的跑区里随机
     fast: bool = False
@@ -881,6 +920,11 @@ async def api_yun_run(req: YunRunRequest):
 
     if req.lane_m:
         kwargs["lane_m"] = float(req.lane_m)
+    if req.use_replay:
+        pts = replay_points_for(req.school_code, req.user)
+        if not pts:
+            raise AppError("真机回放已失效（这是临时数据，重启客户端后就没了），请重新选一次记录")
+        kwargs["replay_points"] = pts
     if req.fast is not None:
         kwargs["fast"] = req.fast
     # 轨迹：必须明确勾选；未勾选 = 没有可用轨迹，不再回退整个目录。
@@ -1167,6 +1211,9 @@ async def api_multi_run(req: MultiRunRequest):
                 metric_total=len(ids),
                 # 车道偏移：按序号在 0 两侧**对称**排开，单跑是 0
                 lane_m=_batch_lane_offset(idx, len(ids)),
+                # 这个账号导过真机回放就用它（临时数据，内存里没有就当没开）
+                use_replay=bool(req.replay) and bool(
+                    replay_points_for(item["school_code"], item["user"])),
             )
         except Exception as e:  # noqa: BLE001 - 单账号失败不拖累整组
             item["error"] = getattr(e, "detail", None) or str(e)
@@ -1325,9 +1372,10 @@ class RecordImportRequest(BaseModel):
     uuid: str
     device_name: str
     record_id: str
+    user: str = ""                  # 学号：回放缓存的键之一（按账号隔离）
     table_name: str = ""
     ra_name: str = ""
-    save_track: bool = True
+    save_track: bool = False    # 默认不落盘：真机回放是临时数据，用完即弃
 
 
 def _extract_points_from_record(content: Any) -> list[dict]:
@@ -1417,6 +1465,25 @@ def _walk_items(node, depth: int = 0):
             yield from _walk_items(value, depth + 1)
 
 
+class ReplayStateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    school_code: str = ""
+    user: str = ""
+
+
+async def api_replay_state(req: ReplayStateRequest) -> dict:
+    """界面问一句：这个账号现在有没有可用的真机回放（内存里那份）。
+
+    回放是临时数据，客户端重启后后台就没有了，界面靠这个把本地标记清掉，
+    免得按钮显示"改为手绘轨迹"却跑不起来。
+    """
+    item = _REPLAY_CACHE.get(_replay_key(req.school_code, req.user))
+    if not item:
+        return {"active": False, "label": ""}
+    return {"active": True, "label": item.get("label") or "",
+            "km": item.get("km") or 0, "points": len(item.get("points") or [])}
+
+
 async def api_record_import(req: RecordImportRequest) -> dict:
     """把我自己的某次记录拉下来：存成跑区轨迹（pointsList 格式）+ 给出校准建议。"""
     # record_import 也接受界面输入，必须先校验再拼路径，禁止盘符、绝对路径和 ..
@@ -1426,9 +1493,8 @@ async def api_record_import(req: RecordImportRequest) -> dict:
     if (not code or code in (".", "..") or Path(code).is_absolute() or Path(code).drive
             or "/" in code or chr(92) in code or chr(0) in code or ":" in code):
         raise AppError("school_code 非法：不能包含路径分隔符、盘符或冒号")
-    # ra_name 只当显示名用（真正的文件名由后端按日期+里程拼），
-    # 清洗掉 Windows 不认的字符即可，不必因为界面上出现"06日 16:35"就直接报错。
-    label = _safe_track_name(req.ra_name or "", "我的真实记录")
+    # ra_name 只当显示名用（清洗掉 Windows 不认的字符即可），
+    # 数据本身只放内存，不再因为它去拼文件名。
     school_url = await resolve_school_url(req.school_code)
     table_name = (req.table_name or "").strip()
     if not table_name:
@@ -1454,28 +1520,35 @@ async def api_record_import(req: RecordImportRequest) -> dict:
     ]}
     report = track_gen.measure_recorded_style(rec)
     suggestion = track_gen.suggest_style_from_record(report, load_run_options(req.school_code).get("style"))
+    # 默认只在内存里留一份（进程退出即丢），不写 data/tracks：
+    # 真机回放是临时方案，不该出现在"选择轨迹"的池子里。
+    label_txt = _safe_track_name(req.ra_name or "", "")
+    rec_day = ""
+    import exporter as _exporter
+    for item in _walk_items(detail):
+        rec_day = _exporter.record_date(item)
+        if rec_day:
+            break
+    if not rec_day:
+        rec_day = datetime.now().strftime("%Y-%m-%d")
+    km_txt = float(report.get("total_m") or 0) / 1000.0
+    label_txt = label_txt or f"真机回放 {rec_day} {km_txt:.1f}km"
+    _REPLAY_CACHE[_replay_key(req.school_code, req.user)] = {
+        "points": rec["points"], "label": label_txt, "day": rec_day,
+        "km": round(km_txt, 2), "at": datetime.now().timestamp(),
+    }
+    _purge_legacy_replay_tracks(req.school_code)
+    logger.info("[/record/import] 已缓存临时回放 %s（%d 点，%.2f km），不写入轨迹目录",
+                label_txt, len(rec["points"]), km_txt)
     saved = ""
     saved_name = ""
     if req.save_track:
-        # 文件名一律由后端拼：客户端可能把平台日期（"06日 16:35"）原样带过来，
-        # 里面有冒号，Windows 下会变成"文件流"，得到一个 0 字节文件和 WinError 87。
-        rec_day = ""
-        import exporter as _exporter
-        for item in _walk_items(detail):
-            rec_day = _exporter.record_date(item)
-            if rec_day:
-                break
-        if not rec_day:
-            rec_day = datetime.now().strftime("%Y-%m-%d")
-        km_txt = float(report.get("total_m") or 0) / 1000.0
-        # 有日期有里程就用规范的；缺了就退回用界面传来的名字（已清洗过）
-        name = _safe_track_name(f"真机回放 {rec_day} {km_txt:.1f}km", label) if km_txt > 0 \
-            else label
+        # 只有显式要求落盘才写文件（命令行/调试用），界面默认走内存
         folder = Path(track_gen.DEFAULT_TRACKS_DIR) / req.school_code
         folder.mkdir(parents=True, exist_ok=True)
-        target = folder / f"{name}.json"
+        target = folder / f"{_safe_track_name(label_txt, '真机回放')}.json"
         payload = {"msg": "ok", "code": 200,
-                   "data": {"recordMileage": round(report.get("total_m", 0) / 1000.0, 2),
+                   "data": {"recordMileage": round(km_txt, 2),
                             "duration": report.get("duration_s", 0),
                             "pointsList": points}}
         tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
@@ -1490,9 +1563,10 @@ async def api_record_import(req: RecordImportRequest) -> dict:
             raise AppError(f"写轨迹文件失败：{target.name}（{exc}）") from exc
         saved = str(target)
         saved_name = target.stem
-        logger.info("[/record/import] 已存成本机轨迹 %s（%d 点）", saved_name, len(points))
     return {"report": report, "suggestion": suggestion, "saved": saved,
-            "saved_name": saved_name}
+            "saved_name": saved_name, "replay_label": label_txt,
+            "replay_points": len(rec["points"]), "replay_km": round(km_txt, 2),
+            "ephemeral": True}
 
 
 # ── 跑步参数（配速/步频/步幅 + 拟真风格）：本机一份，界面/命令行/计划共用 ──

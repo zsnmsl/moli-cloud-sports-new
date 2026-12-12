@@ -2508,6 +2508,13 @@ async function refreshHomeTrack(){
     btn.hidden=!trackFilesCache.length;
     paintTrackTip();
     renderTrackMultiPanel();
+    // 本地标记可能已经过期（回放是内存数据，客户端重启就没了）：问一下后台
+    if(readReplayState()){
+      try{
+        const rs=await call('replay_state',{school_code:session.school_code,user:session.user});
+        if(!rs||!rs.active)writeReplayState(null);
+      }catch(e){}
+    }
     paintReplayLock();
   }catch(e){
     if(seq!==trackQuerySerial)return;
@@ -2587,7 +2594,7 @@ function paintReplayLock(){
   const state=readReplayState();
   const btnTrack=$('btn-track-multi'), btnReplay=$('btn-replay-record');
   const tip=$('sel-track-tip'), clear=$('replay-clear');
-  if(state&&state.name){
+  if(state&&(state.label||state.name)){
     if(btnTrack){
       btnTrack.disabled=false;
       btnTrack.hidden=false;      // 回放态一定要露出"改为手绘轨迹"，否则又回不去了
@@ -2596,7 +2603,7 @@ function paintReplayLock(){
       btnTrack.title='当前按真机回放生成，点击改回自己画的轨迹';
     }
     if(btnReplay)btnReplay.textContent='更换回放记录';
-    if(tip)tip.innerHTML='真机回放：<b>'+esc(state.name)+'</b> · '
+    if(tip)tip.innerHTML='真机回放：<b>'+esc(state.label||state.name||'')+'</b>（临时，不写入轨迹） · '
       +'<a href="javascript:void 0" id="tip-cancel-replay" style="color:var(--jade);text-decoration:underline">取消回放，改选手绘轨迹</a>';
     if(clear)clear.style.display='block';
   }else{
@@ -2619,25 +2626,21 @@ async function useReplayRecord(index){
 
   // 点完立刻收起下拉，进度改在主页提示行显示——以前要等 1.2 秒自动关，
   // 中途报错还会一直挂着，看着就像卡住了。
-  const prevSelection=currentTrackMulti().slice();
   closeReplayPanel();
   const bar=$('run-note');
   const say=text=>{if(bar)bar.textContent=text;};
-  say('正在把这条记录存成本机轨迹…');
+  say('正在读取这条记录的定位点…');
   replayBusy=true;
-  if(hint)hint.textContent='正在导入…';
+  if(hint)hint.textContent='正在读取…';
   try{
-    const d=await call('record_import',{...sportBody(),record_id:rec.record_id,ra_name:'',save_track:true});
-    // 文件名由后端按「真机回放 日期 里程」拼好，界面直接用返回值，别再自己猜
-    const name=String((d&&d.saved_name)||'').trim();
-    if(!name)throw new Error('后端没有返回轨迹名');
-    await call('track_select',{school_code:session.school_code,ra_name:areaName,files:[name]});
-    trackSelectedCache=[name];
-    writeReplayState({name,prev:prevSelection,label:String(rec.when||'')});
-    renderTrackMultiPanel();
+    // save_track=false：回放是临时数据，只存在后台内存里，
+    // 不写 data/tracks、不进"选择轨迹"的池子，重启客户端就没了。
+    const d=await call('record_import',{...sportBody(),record_id:rec.record_id,ra_name:'',save_track:false});
+    const label=String((d&&d.replay_label)||rec.when||'真机回放');
+    writeReplayState({label,km:(d&&d.replay_km)||rec.km||0,when:String(rec.when||'')});
     paintReplayLock();
-    if(hint)hint.textContent='已导入「'+name+'」，这次跑步就用它的走线重新生成。';
-    say('真机回放就绪：'+name);
+    if(hint)hint.textContent='本次跑步改用「'+label+'」的走线（临时，不写入轨迹）。';
+    say('真机回放就绪：'+label+' · 这次按它的走线生成，不写入轨迹');
   }catch(e){
     if(hint)hint.textContent='导入失败：'+((e&&e.message)||e);
     say('真机回放导入失败：'+((e&&e.message)||e));
@@ -2648,14 +2651,7 @@ async function useReplayRecord(index){
 async function cancelReplay(){
   const state=readReplayState();
   if(!state)return;
-  const areas=session?(session.run_areas||[]):[];
-  const area=areas[Number(($('sel-area')&&$('sel-area').value)||0)];
-  const areaName=area?String(area.raName||''):'';
-  const back=(state.prev||[]).filter(n=>n&&n!==state.name);
-  try{
-    if(areaName)await call('track_select',{school_code:session.school_code,ra_name:areaName,files:back});
-    trackSelectedCache=back;
-  }catch(e){}
+  // 回放从来没动过轨迹勾选，这里只要清掉标记即可
   writeReplayState(null);
   renderTrackMultiPanel();
   paintReplayLock();
@@ -2835,7 +2831,7 @@ $('sel-speed').addEventListener('change',saveHomeMemory);
 $('in-dist').addEventListener('input',()=>{$('in-dist').dataset.autofill='';saveHomeMemory();});
 
 $('btn-yunrun').addEventListener('click',async()=>{
-  if(!trackSelectedCache.length){
+  if(!trackSelectedCache.length&&!readReplayState()){
     $('run-note').className='task-note err';
     $('run-note').textContent='当前跑区没有勾选轨迹，请先点「选择轨迹」至少勾选一条';
     return;
@@ -2871,6 +2867,8 @@ $('btn-yunrun').addEventListener('click',async()=>{
   try{
     const [gapMin,gapMax]=syncGapRange();
     const body={ids,target_distance:dist,ra_name:((a||homeArea)&&(a||homeArea).raName||''),area_mode:areaMode,fast:$('sel-speed').value==='fast',gap_min_seconds:gapMin,gap_max_seconds:gapMax,multi_enabled:multiOn};
+    // 用了真机回放就让后端按内存里的点集生成，别再去轨迹池里抽
+    if(readReplayState())body.replay=true;
     // 跑步参数（配速/步频/步幅/拟真风格）：所有账号共用当前设置，后台再用本机文件兜底
     if(runOpts){
       if(runOpts.pace_range_min_per_km)body.pace_range_min_per_km=runOpts.pace_range_min_per_km;

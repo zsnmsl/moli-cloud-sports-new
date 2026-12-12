@@ -2738,6 +2738,7 @@ def generate_track_points(
     variant_key: str = "",
     track_files: Optional[List[str]] = None,   # 界面勾选的轨迹（空 = 无可用轨迹）
     lane_m: float = 0.0,        # 多账号同跑时的车道偏移（沿法向，米）；单跑保持 0
+    replay_points: Optional[List[dict]] = None,   # 真机回放：临时点集，不走文件、不入轨迹池
 ) -> List[TrackPoint]:
     if point_interval_s != DEFAULT_POINT_INTERVAL_S:
         raise ValueError(
@@ -2755,23 +2756,29 @@ def generate_track_points(
     validate_range_tuple("cadence_range_spm", cadence_range_spm)
     fence_points = parse_fence(fence)          # 没有围栏就是空列表，按米数兜底
 
-    json_paths = list_all_json_files(json_dir)
     random_source = random.Random(random_seed)
+    if replay_points:
+        # 真机回放是"临时方案"：点集只活在内存里，不落盘、不参与轨迹池的抽取。
+        src_points, route_mode = recorded_run_to_route({"points": list(replay_points)})
+        json_paths = []
+    else:
+        json_paths = list_all_json_files(json_dir)
     # 界面上勾了一组轨迹就只在这组里抽（南北操场各存多条时就靠这个）；
     # 一条没勾=没有可用轨迹。
     if track_files:
         json_paths = pick_tracks_by_names(json_paths, track_files, ra_name)
-    json_path = random_source.choice(json_paths)
+    json_path = "" if replay_points else random_source.choice(json_paths)
 
     # ① 这个文件要是"真机录制的轨迹"（pointsList）：只借它的**走线形状**，
     #    切成一圈之后照样走下面的合成管线（重新抽起点、车道、波动、配速、噪声）。
     #    以前这里直接 return 一份原样回放，等于把上一次的坐标整份复制，
     #    既看不出"新跑了一次"，两个账号同跑时还会撞成同一条线。
-    recorded = load_recorded_run(json_path)
-    if recorded is not None:
-        src_points, route_mode = recorded_run_to_route(recorded)
-    else:
-        src_points = load_track_points_from_json(json_path)
+    if not replay_points:
+        recorded = load_recorded_run(json_path)
+        if recorded is not None:
+            src_points, route_mode = recorded_run_to_route(recorded)
+        else:
+            src_points = load_track_points_from_json(json_path)
 
     base_route, resolved_route_mode = prepare_route_points(
         src_points,
@@ -3463,6 +3470,7 @@ def generate_run_data(
     variant_key: str = "",
     track_files: Optional[List[str]] = None,   # 界面勾选的轨迹；空 = 无可用轨迹
     lane_m: float = 0.0,        # 多账号同跑时的车道偏移（沿法向，米）
+    replay_points: Optional[List[dict]] = None,   # 真机回放：临时点集
 ) -> List[RunSplitPayload]:
     if not json_dir:
         if not isinstance(school_id, str) or not school_id.strip():
@@ -3507,6 +3515,7 @@ def generate_run_data(
         variant_key=variant_key,
         track_files=track_files,
         lane_m=lane_m,
+        replay_points=replay_points,
     )
 
     chunks = split_track_points(track_points, chunk_size=chunk_size)
