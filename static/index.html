@@ -831,6 +831,11 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
 .dd-list::-webkit-scrollbar-track{background:transparent}
 .dd-list::-webkit-scrollbar-thumb{background:rgba(120,130,135,.5);border-radius:99px;border:2px solid transparent;background-clip:content-box}
 .dd-list::-webkit-scrollbar-thumb:hover{background:rgba(90,100,105,.75);background-clip:content-box}
+.pop-panel{padding:12px;max-height:min(340px,58vh);overflow:auto}
+.pop-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
+.pop-head small{font-weight:700}
+.pop-panel .dd-item+.dd-item{margin-top:2px}
+.pop-panel .dd-item input[type=checkbox]{width:auto;margin:0;flex:0 0 auto}
 .track-actions{display:flex;gap:8px}
 .track-actions .m-btn{flex:1 1 0;min-width:0;padding:11px 8px;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .track-actions .m-btn[disabled]{opacity:.45;cursor:not-allowed;filter:grayscale(1)}
@@ -962,16 +967,16 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
                 <button type="button" class="m-btn sm" id="btn-replay-record">真机回放</button>
               </div>
               <small id="sel-track-tip">轨迹目录里所有 .json 都在池子里；勾选按场地共享，切换同场地账号会自动恢复；未勾选不能跑步</small>
-              <div id="track-multi-panel" hidden style="position:absolute;left:0;right:0;top:100%;margin-top:6px;z-index:60;background:var(--card);border:1px solid var(--line);padding:10px;box-shadow:0 12px 30px rgba(23,35,31,.18);max-height:280px;overflow:auto">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
-                  <small id="track-multi-title" style="font-weight:600">勾选本场地的轨迹（账号共享）</small>
+              <div id="track-multi-panel" class="dd-panel pop-panel" hidden style="z-index:60">
+                <div class="pop-head">
+                  <small id="track-multi-title">勾选本场地的轨迹（账号共享）</small>
                   <span style="white-space:nowrap"><button type="button" class="lnk" id="btn-track-all">全选</button> · <button type="button" class="lnk" id="btn-track-none">清空勾选（无轨迹）</button> · <button type="button" class="lnk" id="btn-track-done">完成</button></span>
                 </div>
                 <div id="track-multi-list"></div>
               </div>
-              <div id="replay-panel" hidden style="position:absolute;left:0;right:0;top:100%;margin-top:6px;z-index:61;background:var(--card);border:1px solid var(--line);padding:10px;box-shadow:0 12px 30px rgba(23,35,31,.18);max-height:320px;overflow:auto">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
-                  <small id="replay-title" style="font-weight:600">选一次自己的跑步记录</small>
+              <div id="replay-panel" class="dd-panel pop-panel" hidden style="z-index:61">
+                <div class="pop-head">
+                  <small id="replay-title">选一次自己的跑步记录</small>
                   <span style="white-space:nowrap"><button type="button" class="lnk" id="btn-replay-close">关闭</button></span>
                 </div>
                 <small id="replay-hint">导入后会在本机存一条「真机回放」轨迹并锁住选择轨迹；跑步时只借它的走线形状，起点/车道/噪声/配速都会重新随机。</small>
@@ -2444,10 +2449,16 @@ async function refreshHomeTrack(){
     renderTrackMultiPanel();
   }
 }
-$('btn-track-multi').addEventListener('click',e=>{
+$('btn-track-multi').addEventListener('click',async e=>{
   e.stopPropagation();
   const p=$('track-multi-panel');
   if(!p)return;
+  // 回放模式下这个按钮只是"看起来锁住"：点一下先问要不要退出回放，
+  // 免得选了真机回放就再也回不到自己画的轨迹（上一版直接 disabled，等于锁死）。
+  if(p.hidden&&readReplayState()){
+    if(window.confirm('当前正在用真机回放。\n取消回放，改选自己画的轨迹？'))await cancelReplay();
+    else return;
+  }
   p.hidden=!p.hidden;
   if(!p.hidden)renderTrackMultiPanel();
 });
@@ -2477,16 +2488,16 @@ async function openReplayPanel(){
   const panel=$('replay-panel'), list=$('replay-list');
   if(!panel||!list)return;
   panel.hidden=false;
-  list.innerHTML='<small>读取记录中…</small>';
+  list.innerHTML='<div class="dd-empty">读取记录中…</div>';
   try{
     const d=await call('record_list',{...sportBody()});
     replayRecords=(d&&Array.isArray(d.records))?d.records:[];
-    if(!replayRecords.length){list.innerHTML='<small>这个学期还没有可用的跑步记录。</small>';return;}
+    if(!replayRecords.length){list.innerHTML='<div class="dd-empty">这个学期还没有可用的跑步记录。</div>';return;}
     list.innerHTML=replayRecords.map((r,i)=>{
       const when=esc(String(r.when||'').slice(0,16));
       const km=esc(String(r.km||'0'));
       const ok=r.qualified?'达标':'未达标';
-      return `<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)">
+      return `<div class="dd-item">
         <span style="min-width:0"><b>${km} km</b> · ${when}<br><small>${ok} · ${esc(String(r.ra_name||''))}</small></span>
         <button type="button" class="lnk" data-replay="${i}"${replayBusy?' disabled':''}>用这条</button></div>`;
     }).join('');
@@ -2512,12 +2523,18 @@ function paintReplayLock(){
   const btnTrack=$('btn-track-multi'), btnReplay=$('btn-replay-record');
   const tip=$('sel-track-tip'), clear=$('replay-clear');
   if(state&&state.name){
-    if(btnTrack){btnTrack.disabled=true;btnTrack.classList.add('locked');btnTrack.textContent='轨迹已锁定';}
+    if(btnTrack){
+      btnTrack.disabled=false;                 // 不真禁用：点一下能切回手绘轨迹
+      btnTrack.classList.add('locked');
+      btnTrack.textContent='选择轨迹';
+      btnTrack.title='当前是真机回放，点击可取消回放并改选自己画的轨迹';
+    }
     if(btnReplay)btnReplay.textContent='更换回放记录';
-    if(tip)tip.textContent='真机回放：'+state.name+'（已锁定，取消后才能改选轨迹）';
+    if(tip)tip.innerHTML='真机回放：<b>'+esc(state.name)+'</b> · '
+      +'<a href="javascript:void 0" id="tip-cancel-replay" style="color:var(--jade);text-decoration:underline">取消回放，改选手绘轨迹</a>';
     if(clear)clear.style.display='block';
   }else{
-    if(btnTrack){btnTrack.disabled=false;btnTrack.classList.remove('locked');}
+    if(btnTrack){btnTrack.disabled=false;btnTrack.classList.remove('locked');btnTrack.removeAttribute('title');}
     if(btnReplay)btnReplay.textContent='真机回放';
     if(clear)clear.style.display='none';
     if(typeof paintTrackTip==='function')paintTrackTip();
@@ -2583,6 +2600,9 @@ if($('btn-replay-record'))$('btn-replay-record').addEventListener('click',()=>{
   openReplayPanel();
 });
 if($('replay-clear'))$('replay-clear').addEventListener('click',cancelReplay);
+if($('sel-track-tip'))$('sel-track-tip').addEventListener('click',e=>{
+  if(e.target&&e.target.id==='tip-cancel-replay'){e.preventDefault();cancelReplay();}
+});
 if($('btn-replay-close'))$('btn-replay-close').addEventListener('click',closeReplayPanel);
 if($('replay-list'))$('replay-list').addEventListener('click',(ev)=>{
   const btn=ev.target.closest('[data-replay]');
