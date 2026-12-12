@@ -1,4 +1,4 @@
-﻿# 运行时产物（不入库）
+# 运行时产物（不入库）
 __pycache__/
 *.pyc
 *.pyo
@@ -44,3 +44,5 @@ preview/
 map.html
 *.amap-key
 amap_key.txt
+# 打包产物：发行包只放 Releases，不进仓库
+dist/
