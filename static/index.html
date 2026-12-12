@@ -831,10 +831,7 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
 .dd-list::-webkit-scrollbar-track{background:transparent}
 .dd-list::-webkit-scrollbar-thumb{background:rgba(120,130,135,.5);border-radius:99px;border:2px solid transparent;background-clip:content-box}
 .dd-list::-webkit-scrollbar-thumb:hover{background:rgba(90,100,105,.75);background-clip:content-box}
-.pop-panel{padding:12px;max-height:min(340px,58vh);overflow:auto;
-  /* QtWebEngine：带 backdrop-filter 的元素在新建合成层时偶发整屏闪白，
-     给浮层自己的层，避免连带重绘整页 */
-  -webkit-transform:translateZ(0);transform:translateZ(0)}
+.pop-panel{padding:12px;max-height:min(340px,58vh);overflow:auto}
 .pop-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
 .pop-head small{font-weight:700}
 .pop-panel .dd-item+.dd-item{margin-top:2px}
@@ -862,6 +859,26 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
 .daily-run-state.done{color:var(--ok)}
 .daily-run-state.done::before{background:var(--ok);opacity:1}
 
+</style>
+
+<style id="no-blur">
+/* ── QtWebEngine 稳定性补丁 ──────────────────────────────────
+   Windows 上 QtWebEngine 对 backdrop-filter（毛玻璃）的合成很脆：
+   只要页面上新增/重绘一个带模糊的元素（开下拉、切视图、弹浮层），
+   整个页面就可能闪一下白甚至整片空白。这里统一降级成"高不透明纯色"，
+   视觉几乎一样（本来就压着半透明白），但彻底不触发模糊合成。 */
+.phone,.app-card,.app-dock,.tabbar,.dd-panel,.agree-box,.tk-sheet,
+.agree-mask,.m-btn,.mchip,.home-sheet,#track-multi-panel,#replay-panel{
+  -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+}
+.phone{background:rgba(244,246,248,.98)!important}
+body.dark .phone{background:rgba(12,16,20,.99)!important}
+.app-card{background:rgba(255,255,255,.96)!important}
+body.dark .app-card{background:rgba(22,26,31,.96)!important}
+.tabbar{background:rgba(255,255,255,.97)!important}
+body.dark .tabbar{background:rgba(18,22,27,.97)!important}
+.dd-panel{background:rgba(255,255,255,.985)!important}
+body.dark .dd-panel{background:rgba(20,24,29,.985)!important}
 </style>
 </head>
 <body>
@@ -1417,9 +1434,8 @@ function show(name){
   }finally{
     // 兜底：无论上面哪一步炸了，都保证至少有一个视图可见
     if(!document.querySelector('.view.on'))target.classList.add('on');
-    // 视图切换后强制重绘一次，避免 QtWebEngine 停在旧图层
-    requestAnimationFrame(()=>{const v=target;v.style.transform='translateZ(0)';
-      requestAnimationFrame(()=>{v.style.transform='';});});
+    // 这里原本还有一段 translateZ(0) 的强制重绘，实测反而多出一个合成层，
+    // 闪得更明显，已经去掉了。
   }
 }
 /* 看门狗：万一还有别的地方把视图全关了，500ms 内自动恢复，并记一条日志 */
@@ -2319,11 +2335,11 @@ function applyHomeAccountBindings(){
         areaSel.value=String(idx);
         areaSel.dispatchEvent(new Event('change',{bubbles:true}));
       }
-      areaSel.disabled=true;
+      // 以前这里直接 disabled，导致主页跑区点不动。绑定只是"批量跑的默认值"，
+      // 单跑仍然应该能自己选，所以改成"预选 + 提示"，控件保持可用。
+      areaSel.disabled=false;
       const boundLabel=areaLabel(schoolNameForAccount(a),boundArea);
-      areaSel.title=idx>=0
-        ?`已在设置中绑定跑区「${boundLabel}」，如需修改请到多账号管理`
-        :`绑定的跑区「${boundLabel}」不在当前列表，请到多账号管理重新选择`;
+      areaSel.title=`批量跑默认用「${boundLabel}」（多账号管理里绑的），主页这里可以直接改`;
     }else{
       areaSel.disabled=false;
       areaSel.title='';
@@ -2332,12 +2348,18 @@ function applyHomeAccountBindings(){
   if(dist){
     const custom=Number(a.distance_m||0);
     if(custom>0){
-      dist.value=Math.max(1,Math.min(5000,custom));
-      dist.disabled=true;
-      dist.title=`已在设置中绑定距离 ${custom} 米，如需修改请到多账号管理`;
+      // 同理：绑定距离只是批量跑的默认值，主页必须还能改。
+      // （之前这里 disabled=true，人连跑步距离都输不了，等于把手动跑废掉。）
+      if(!dist.value||dist.dataset.autofill==='1'){
+        dist.value=Math.max(1,Math.min(5000,custom));
+        dist.dataset.autofill='1';
+      }
+      dist.disabled=false;
+      dist.title=`批量跑默认 ${custom} 米（多账号管理里绑的），这里可以直接改`;
     }else{
       dist.disabled=false;
       dist.title='';
+      dist.dataset.autofill='';
     }
   }
   updateHomeFace();
@@ -2810,7 +2832,7 @@ function syncBatchAreaFromHome(){
 $('sel-area').addEventListener('change',()=>{areaChanged();syncBatchAreaFromHome();loadStats();refreshHomeTrack();});
 $('sel-area').addEventListener('change',saveHomeMemory);
 $('sel-speed').addEventListener('change',saveHomeMemory);
-$('in-dist').addEventListener('input',saveHomeMemory);
+$('in-dist').addEventListener('input',()=>{$('in-dist').dataset.autofill='';saveHomeMemory();});
 
 $('btn-yunrun').addEventListener('click',async()=>{
   if(!trackSelectedCache.length){
