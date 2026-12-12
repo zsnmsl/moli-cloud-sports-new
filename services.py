@@ -334,11 +334,15 @@ _DAILY_CACHE_TTL_S = 45.0
 
 
 def _rows_of_today(rows: list, today: str) -> list:
-    """从摊平后的记录里挑出今天的那些。日期字段可能是 "YYYY-MM-DD HH:MM:SS" 或只有年月。"""
+    """从摊平后的记录里挑出今天的那些。
+
+    优先用 `exporter.record_date` 归一出来的 `date`（能应付 "06日 16:35" / "12-06 16:35"
+    这类写法），没有才退回 `when[:10]`。
+    """
     out = []
     for row in rows or []:
-        when = str(row.get("when") or "")
-        if when[:10] == today:
+        day = str(row.get("date") or "") or str(row.get("when") or "")[:10]
+        if day == today:
             out.append(row)
     return out
 
@@ -390,18 +394,22 @@ async def api_daily_run(req: "DailyRunRequest"):
         today_rows = _rows_of_today(rows, today)
         qualified = [row for row in today_rows if _row_qualified(row)]
         result.update({
-            "done": bool(qualified),
+            # 今天有记录就算"已跑"，合格与否单独给；以前要求"合格"才算，跑完但没判合格也会显示未跑
+            "done": bool(today_rows),
             "count": len(today_rows),
             "qualified_count": len(qualified),
             "source": "server",
             "table_name": table_name,
             "km": round(sum(float(row.get("km") or 0) for row in today_rows), 2),
+            "latest": (str(today_rows[0].get("when") or "") if today_rows else ""),
         })
         # 服务器说今天跑过了，就把本机标记补上，断网时也能显示"已跑"
         if qualified:
             _daily_run_done(school_code, user)
-        logger.info("[daily_run] %s 今日记录=%d 合格=%d（服务器）",
-                    user or "-", len(today_rows), len(qualified))
+        logger.info(
+            "[daily_run] %s 今日记录=%d 合格=%d（服务器 today=%s 共%d条，样本=%s）",
+            user or "-", len(today_rows), len(qualified), today, len(rows),
+            [(row.get("date"), row.get("when")) for row in rows[:3]])
     except Exception as e:      # noqa: BLE001 - 网络/上游异常都退回本机标记
         result["note"] = f"服务器记录读取失败，暂用本机标记：{getattr(e, 'detail', None) or e}"
         logger.warning("[daily_run] 拉服务器记录失败 user=%s err=%s", user, e)
@@ -1384,14 +1392,43 @@ async def api_record_list(req: RecordListRequest) -> dict:
     return {"table_name": table_name, "records": rows}
 
 
+_BAD_NAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _safe_track_name(text: str, fallback: str = "真机回放") -> str:
+    """把任意字符串变成 Windows 能用的文件名（去非法字符、去首尾点空格、限长）。"""
+    name = _BAD_NAME_CHARS.sub(" ", str(text or ""))
+    name = re.sub(r"\s+", " ", name).strip(" .")
+    if len(name) > 48:
+        name = name[:48].strip(" .")
+    return name or fallback
+
+
+def _walk_items(node, depth: int = 0):
+    """递归找出记录里的字典节点（用来挖日期字段）。"""
+    if depth > 6:
+        return
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _walk_items(value, depth + 1)
+    elif isinstance(node, list):
+        for value in node[:50]:
+            yield from _walk_items(value, depth + 1)
+
+
 async def api_record_import(req: RecordImportRequest) -> dict:
     """把我自己的某次记录拉下来：存成跑区轨迹（pointsList 格式）+ 给出校准建议。"""
     # record_import 也接受界面输入，必须先校验再拼路径，禁止盘符、绝对路径和 ..
-    for key, val in (("school_code", req.school_code), ("ra_name", req.ra_name or "我的真实记录")):
-        value = str(val or "").strip()
-        if (not value or value in (".", "..") or Path(value).is_absolute()
-                or Path(value).drive or "/" in value or chr(92) in value or chr(0) in value):
-            raise AppError(f"{key} 非法：不能包含路径分隔符或盘符")
+    # school_code 会直接当目录名，必须严格校验；冒号在 Windows 上是"文件流分隔符"，
+    # 写出来是个 0 字节文件，重命名还会抛 [WinError 87] 参数错误，所以一并拒掉。
+    code = str(req.school_code or "").strip()
+    if (not code or code in (".", "..") or Path(code).is_absolute() or Path(code).drive
+            or "/" in code or chr(92) in code or chr(0) in code or ":" in code):
+        raise AppError("school_code 非法：不能包含路径分隔符、盘符或冒号")
+    # ra_name 只当显示名用（真正的文件名由后端按日期+里程拼），
+    # 清洗掉 Windows 不认的字符即可，不必因为界面上出现"06日 16:35"就直接报错。
+    label = _safe_track_name(req.ra_name or "", "我的真实记录")
     school_url = await resolve_school_url(req.school_code)
     table_name = (req.table_name or "").strip()
     if not table_name:
@@ -1418,8 +1455,22 @@ async def api_record_import(req: RecordImportRequest) -> dict:
     report = track_gen.measure_recorded_style(rec)
     suggestion = track_gen.suggest_style_from_record(report, load_run_options(req.school_code).get("style"))
     saved = ""
+    saved_name = ""
     if req.save_track:
-        name = (req.ra_name or "我的真实记录").strip()
+        # 文件名一律由后端拼：客户端可能把平台日期（"06日 16:35"）原样带过来，
+        # 里面有冒号，Windows 下会变成"文件流"，得到一个 0 字节文件和 WinError 87。
+        rec_day = ""
+        import exporter as _exporter
+        for item in _walk_items(detail):
+            rec_day = _exporter.record_date(item)
+            if rec_day:
+                break
+        if not rec_day:
+            rec_day = datetime.now().strftime("%Y-%m-%d")
+        km_txt = float(report.get("total_m") or 0) / 1000.0
+        # 有日期有里程就用规范的；缺了就退回用界面传来的名字（已清洗过）
+        name = _safe_track_name(f"真机回放 {rec_day} {km_txt:.1f}km", label) if km_txt > 0 \
+            else label
         folder = Path(track_gen.DEFAULT_TRACKS_DIR) / req.school_code
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / f"{name}.json"
@@ -1427,11 +1478,21 @@ async def api_record_import(req: RecordImportRequest) -> dict:
                    "data": {"recordMileage": round(report.get("total_m", 0) / 1000.0, 2),
                             "duration": report.get("duration_s", 0),
                             "pointsList": points}}
-        tmp = target.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(_json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(target)
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(_json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(target)
+        except OSError as exc:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise AppError(f"写轨迹文件失败：{target.name}（{exc}）") from exc
         saved = str(target)
-    return {"report": report, "suggestion": suggestion, "saved": saved}
+        saved_name = target.stem
+        logger.info("[/record/import] 已存成本机轨迹 %s（%d 点）", saved_name, len(points))
+    return {"report": report, "suggestion": suggestion, "saved": saved,
+            "saved_name": saved_name}
 
 
 # ── 跑步参数（配速/步频/步幅 + 拟真风格）：本机一份，界面/命令行/计划共用 ──

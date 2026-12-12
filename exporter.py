@@ -54,6 +54,46 @@ def _pick(item: dict, *keys: str) -> Any:
     return ""
 
 
+_DATE_ISO = re.compile(r"(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})")
+_DATE_DAY_CN = re.compile(r"(\d{1,2})\s*日")
+_DATE_MD = re.compile(r"^\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})(?!\d)")
+
+
+def record_date(item: dict[str, Any], year: str = "", month: str = "", when: str = "") -> str:
+    """把平台各式各样的日期写法归一成 YYYY-MM-DD。
+
+    同一个平台不同学校给的格式不一样：
+      - "2026-12-06 16:35:22"（ISO，最常见）
+      - "06日 16:35"（只有日，年/月在按月分组的 year/month 里）
+      - "12-06 16:35"（月-日）
+    以前只拿 `when[:10]` 跟今天比，后两种写法**永远**对不上，于是"今天明明跑了"也显示未跑。
+    """
+    texts = [str(when or "")]
+    for key in ("endTime", "recordEndTime", "recordStartTime", "startTime",
+                "createTime", "recordDate", "day", "date"):
+        value = item.get(key)
+        if isinstance(value, (str, int, float)) and str(value).strip():
+            texts.append(str(value))
+    for text in texts:
+        match = _DATE_ISO.search(text)
+        if match:
+            return "%04d-%02d-%02d" % (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    mon_num = int(month) if str(month).isdigit() else 0
+    year_txt = str(year or "").strip()
+    if year_txt.isdigit() and mon_num:
+        for text in texts:
+            match = _DATE_DAY_CN.search(text)
+            if match:
+                return "%04d-%02d-%02d" % (int(year_txt), mon_num, int(match.group(1)))
+    if year_txt.isdigit():
+        for text in texts:
+            match = _DATE_MD.match(text)
+            if match:
+                return "%04d-%02d-%02d" % (int(year_txt), int(match.group(1)), int(match.group(2)))
+    head = str(when or "").strip()[:10]
+    return head if head.count("-") == 2 else ""
+
+
 def extract_rows(records: Any) -> list[dict[str, Any]]:
     """把按月分组结构摊平；对缺字段、类型怪的数据一律容错。"""
     data = records.get("data") if isinstance(records, dict) else None
@@ -81,6 +121,7 @@ def extract_rows(records: Any) -> list[dict[str, Any]]:
             qualified = str(_pick(item, "isQualified", "qualified")).strip() in ("1", "Y", "y", "true", "True")
             rows.append({
                 "when": when,
+                "date": record_date(item, year, mon, when),
                 "ra_name": str(_pick(item, "raName", "raId") or "").strip(),
                 "km": round(km, 2),
                 "qualified": qualified,

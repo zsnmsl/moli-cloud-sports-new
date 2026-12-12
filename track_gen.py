@@ -1099,6 +1099,113 @@ def fit_field_scale(base: Sequence[GPSPoint], cumulative: Sequence[float],
 
 
 
+def measure_recorded_style(rec: Dict[str, Any]) -> Dict[str, Any]:
+    """量一条真机记录的"走线特征"，用来校准合成参数。
+
+    输出：点数、相邻点间距（中位/p95/最大）、圈间横向间距（p50/p95）、
+    平均配速、平均步频——这些就是"真人跑起来长什么样"的可比数字。
+    """
+    pts = list(rec.get("points") or [])
+    if len(pts) < 8:
+        return {"ok": False, "reason": "点数不足"}
+    steps = [geodesic_distance_m((a["lon"], a["lat"]), (b["lon"], b["lat"]))
+             for a, b in zip(pts, pts[1:])]
+    steps.sort()
+    total_m = float(pts[-1]["mileage"] - pts[0]["mileage"])
+    total_s = float(pts[-1]["time"] - pts[0]["time"])
+    pace = (total_s / 60.0) / (total_m / 1000.0) if total_m > 0 else 0.0
+    steps_steps = [float(p["step"]) for p in pts if p.get("step")]
+    cadence = 0.0
+    if steps_steps and total_s > 0:
+        cadence = (steps_steps[-1] - steps_steps[0]) / (total_s / 60.0)
+
+    # 圈间横向间距：按"最接近起点的前 3% 处"切圈，再比较同圈内相对位置
+    lat0 = sum(p["lat"] for p in pts) / len(pts)
+    kx = math.cos(math.radians(lat0))
+    xy = [(p["lon"] * METERS_PER_DEG_LAT * kx, p["lat"] * METERS_PER_DEG_LAT) for p in pts]
+    start = xy[0]
+    rings: List[List[Tuple[float, float]]] = []
+    cur: List[Tuple[float, float]] = []
+    near = False
+    for point in xy:
+        d = math.hypot(point[0] - start[0], point[1] - start[1])
+        if cur and d < 20.0 and not near:
+            rings.append(cur)
+            cur = [point]
+            near = True
+            continue
+        if d > 40.0:
+            near = False
+        cur.append(point)
+    if cur:
+        rings.append(cur)
+
+    def pt_seg(px: float, py: float, a, b) -> float:
+        ax, ay = a
+        bx, by = b
+        dx, dy = bx - ax, by - ay
+        if dx == 0 and dy == 0:
+            return math.hypot(px - ax, py - ay)
+        s = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+        return math.hypot(px - (ax + s * dx), py - (ay + s * dy))
+
+    gaps: List[float] = []
+    usable = [r for r in rings if len(r) > 8][:6]
+    for i in range(len(usable)):
+        for j in range(i + 1, len(usable)):
+            for point in usable[i][::3]:
+                best = min(pt_seg(point[0], point[1], usable[j][m], usable[j][m + 1])
+                           for m in range(len(usable[j]) - 1))
+                gaps.append(best)
+    gaps.sort()
+
+    def pct(values: List[float], q: float) -> float:
+        if not values:
+            return 0.0
+        idx = max(0, min(len(values) - 1, int(len(values) * q) - 1))
+        return values[idx]
+
+    # 逐点速度的手感（km/h）：真机曲线是"右偏 + 偶发尖峰"，靠这两项才能复刻
+    speeds: List[float] = []
+    for a, b in zip(pts, pts[1:]):
+        dm = float(b["mileage"]) - float(a["mileage"])
+        dt = float(b["time"]) - float(a["time"])
+        if dm > 0 and dt > 0:
+            speeds.append(3.6 * dm / dt)
+    texture = {"spm_median": 0.0, "spm_mean": 0.0, "spm_max": 0.0, "spm_p05": 0.0,
+               "jitter_pct": 0.0, "spike_pct": 0.0, "slow_share_pct": 0.0}
+    if speeds:
+        ordered = sorted(speeds)
+        med = ordered[len(ordered) // 2]
+        texture["spm_median"] = round(med, 1)
+        texture["spm_mean"] = round(sum(speeds) / len(speeds), 1)
+        texture["spm_max"] = round(ordered[-1], 1)
+        texture["spm_p05"] = round(ordered[max(0, int(len(ordered) * 0.05) - 1)], 1)
+        deltas = [abs(b - a) / a for a, b in zip(speeds, speeds[1:]) if a > 0]
+        texture["jitter_pct"] = round(100.0 * (sum(deltas) / len(deltas)), 1) if deltas else 0.0
+        texture["spike_pct"] = round(100.0 * sum(1 for v in speeds if med > 0 and v > med * 1.8)
+                                     / len(speeds), 1)
+        texture["slow_share_pct"] = round(100.0 * sum(1 for v in speeds if v < 6.0)
+                                          / len(speeds), 1)
+
+    return {
+        "ok": True,
+        "points": len(pts),
+        "total_m": round(total_m, 1),
+        "duration_s": round(total_s, 1),
+        "pace_min_per_km": round(pace, 2),
+        "cadence_spm": round(cadence, 1),
+        "step_median_m": round(pct(steps, 0.5), 2),
+        "step_p95_m": round(pct(steps, 0.95), 2),
+        "step_max_m": round(steps[-1], 2) if steps else 0.0,
+        "laps": len(usable),
+        "gap_p50_m": round(pct(gaps, 0.5), 2),
+        "gap_p95_m": round(pct(gaps, 0.95), 2),
+        "gap_max_m": round(gaps[-1], 2) if gaps else 0.0,
+        "texture": texture,
+    }
+
+
 def suggest_style_from_record(report: Dict[str, Any],
                               current: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """把"真人记录的圈间间距"翻译成走线场参数（只给建议，不直接改）。

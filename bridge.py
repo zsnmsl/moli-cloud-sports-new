@@ -129,7 +129,13 @@ class Bridge:
         except concurrent.futures.TimeoutError:
             return self._err(f"操作超时（{timeout:.0f} 秒）：上游没有响应，稍后再试")
         except Exception as e:
-            return self._err(getattr(e, "message", None) or e or type(e).__name__)
+            # 以前这里只把 str(e) 抛给界面，日志里一点痕迹都没有，
+            # 出现 [WinError 87] 这种系统错误时根本没法追。现在留完整栈。
+            services.logger.exception("[bridge] 调用失败：%s", e)
+            detail = getattr(e, "message", None) or e or type(e).__name__
+            name = type(e).__name__
+            text = str(detail)
+            return self._err(text if name in ("AppError", "ValueError") else f"{name}: {text}")
 
     def _call_strict(self, coro, timeout: float):
         """与 _call 的区别：出错就抛（校验类逻辑要能区分"调用失败"和"结果是否定"）。"""

@@ -831,6 +831,11 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
 .dd-list::-webkit-scrollbar-track{background:transparent}
 .dd-list::-webkit-scrollbar-thumb{background:rgba(120,130,135,.5);border-radius:99px;border:2px solid transparent;background-clip:content-box}
 .dd-list::-webkit-scrollbar-thumb:hover{background:rgba(90,100,105,.75);background-clip:content-box}
+.track-actions{display:flex;gap:8px}
+.track-actions .m-btn{flex:1 1 0;min-width:0;padding:11px 8px;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track-actions .m-btn[disabled]{opacity:.45;cursor:not-allowed;filter:grayscale(1)}
+.track-actions .m-btn.locked{opacity:.45;cursor:not-allowed;filter:grayscale(1)}
+#replay-clear{margin-top:6px;display:none}
 #track-multi-panel{max-height:min(320px,55vh)!important;overflow-y:auto!important;scrollbar-width:thin;scrollbar-color:rgba(120,130,135,.55) transparent}
 #track-multi-panel::-webkit-scrollbar{width:9px}
 #track-multi-panel::-webkit-scrollbar-thumb{background:rgba(120,130,135,.5);border-radius:99px;border:2px solid transparent;background-clip:content-box}
@@ -952,7 +957,10 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
               <select id="sel-area" hidden><option value="—">选择跑区</option></select>
             </div>
             <div class="m-field" style="margin:0 0 10px;position:relative">
-              <button type="button" class="m-btn sm" id="btn-track-multi" style="width:100%;padding:12px 14px" hidden>选择轨迹（未勾选=不能跑步）</button>
+              <div class="track-actions">
+                <button type="button" class="m-btn sm" id="btn-track-multi" hidden>选择轨迹</button>
+                <button type="button" class="m-btn sm" id="btn-replay-record">真机回放</button>
+              </div>
               <small id="sel-track-tip">轨迹目录里所有 .json 都在池子里；勾选按场地共享，切换同场地账号会自动恢复；未勾选不能跑步</small>
               <div id="track-multi-panel" hidden style="position:absolute;left:0;right:0;top:100%;margin-top:6px;z-index:60;background:var(--card);border:1px solid var(--line);padding:10px;box-shadow:0 12px 30px rgba(23,35,31,.18);max-height:280px;overflow:auto">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
@@ -961,15 +969,13 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
                 </div>
                 <div id="track-multi-list"></div>
               </div>
-            </div>
-            <div class="m-field" style="margin:0;position:relative">
-              <button type="button" class="m-btn sm" id="btn-replay-record" style="width:100%;padding:12px 14px">真机轨迹回放（用某次真实跑步的走线）</button>
               <div id="replay-panel" hidden style="position:absolute;left:0;right:0;top:100%;margin-top:6px;z-index:61;background:var(--card);border:1px solid var(--line);padding:10px;box-shadow:0 12px 30px rgba(23,35,31,.18);max-height:320px;overflow:auto">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
                   <small id="replay-title" style="font-weight:600">选一次自己的跑步记录</small>
                   <span style="white-space:nowrap"><button type="button" class="lnk" id="btn-replay-close">关闭</button></span>
                 </div>
-                <small id="replay-hint">导入后会在本机存一条「真机回放」轨迹并自动勾选；跑步时只借它的走线形状，起点/车道/噪声/配速都会重新随机。</small>
+                <small id="replay-hint">导入后会在本机存一条「真机回放」轨迹并锁住选择轨迹；跑步时只借它的走线形状，起点/车道/噪声/配速都会重新随机。</small>
+                <button type="button" class="lnk" id="replay-clear">取消回放，改回按勾选的轨迹</button>
                 <div id="replay-list" style="margin-top:8px"></div>
               </div>
             </div>
@@ -2429,6 +2435,7 @@ async function refreshHomeTrack(){
     btn.hidden=!trackFilesCache.length;
     paintTrackTip();
     renderTrackMultiPanel();
+    paintReplayLock();
   }catch(e){
     if(seq!==trackQuerySerial)return;
     trackFilesCache=[];trackSelectedCache=[];
@@ -2463,7 +2470,7 @@ $('btn-track-done').addEventListener('click',()=>{const p=$('track-multi-panel')
 /* ── 真机轨迹回放：挑一次自己的跑步记录，把它的走线存成本机轨迹 ──
    生成时只借形状：起点、车道、波动、GPS 噪声和配速曲线全部重新随机，
    所以同一条记录每次跑出来都是一条新轨迹，不会和上一次撞成同一条线。 */
-let replayRecords=[], replayBusy=false;
+let replayRecords=[];
 function closeReplayPanel(){const p=$('replay-panel');if(p)p.hidden=true;}
 async function openReplayPanel(){
   if(!session)return;
@@ -2487,6 +2494,35 @@ async function openReplayPanel(){
     list.innerHTML='<small style="color:var(--err)">读取失败：'+esc(e.message)+'</small>';
   }
 }
+let replayBusy=false;
+function replayKey(){
+  if(!session)return '';
+  return 'moli_replay_'+String(session.school_code||'')+':'+String(session.user||'');
+}
+function readReplayState(){
+  try{const k=replayKey();if(!k)return null;const raw=localStorage.getItem(k);return raw?JSON.parse(raw):null;}catch(e){return null;}
+}
+function writeReplayState(state){
+  try{const k=replayKey();if(!k)return;if(state)localStorage.setItem(k,JSON.stringify(state));else localStorage.removeItem(k);}catch(e){}
+}
+/* 回放模式：锁定「选择轨迹」，只让这一条回放轨迹参与生成；
+   想换就再点一次回放按钮，想退出点下面的「取消回放」。 */
+function paintReplayLock(){
+  const state=readReplayState();
+  const btnTrack=$('btn-track-multi'), btnReplay=$('btn-replay-record');
+  const tip=$('sel-track-tip'), clear=$('replay-clear');
+  if(state&&state.name){
+    if(btnTrack){btnTrack.disabled=true;btnTrack.classList.add('locked');btnTrack.textContent='轨迹已锁定';}
+    if(btnReplay)btnReplay.textContent='更换回放记录';
+    if(tip)tip.textContent='真机回放：'+state.name+'（已锁定，取消后才能改选轨迹）';
+    if(clear)clear.style.display='block';
+  }else{
+    if(btnTrack){btnTrack.disabled=false;btnTrack.classList.remove('locked');}
+    if(btnReplay)btnReplay.textContent='真机回放';
+    if(clear)clear.style.display='none';
+    if(typeof paintTrackTip==='function')paintTrackTip();
+  }
+}
 async function useReplayRecord(index){
   if(replayBusy||!session)return;
   const rec=replayRecords[index];
@@ -2496,32 +2532,57 @@ async function useReplayRecord(index){
   const areaName=area?String(area.raName||''):'';
   const hint=$('replay-hint');
   if(!areaName){if(hint)hint.textContent='先在上面选一个跑区，再挑记录回放。';return;}
-  const when=String(rec.when||'').slice(0,10).replace(/-/g,'');
-  const km=String(rec.km||'').replace(/\./g,'p');
-  const name=('真机回放 '+when+' '+km+'km').slice(0,40);
+
+  // 点完立刻收起下拉，进度改在主页提示行显示——以前要等 1.2 秒自动关，
+  // 中途报错还会一直挂着，看着就像卡住了。
+  const prevSelection=currentTrackMulti().slice();
+  closeReplayPanel();
+  const bar=$('run-note');
+  const say=text=>{if(bar)bar.textContent=text;};
+  say('正在把这条记录存成本机轨迹…');
   replayBusy=true;
-  if(hint)hint.textContent='正在把这条记录存成本机轨迹…';
+  if(hint)hint.textContent='正在导入…';
   try{
-    await call('record_import',{...sportBody(),record_id:rec.record_id,ra_name:name,save_track:true});
-    const cur=currentTrackMulti().slice();
-    if(!cur.includes(name))cur.push(name);
-    await call('track_select',{school_code:session.school_code,ra_name:areaName,files:cur});
-    trackSelectedCache=cur;
+    const d=await call('record_import',{...sportBody(),record_id:rec.record_id,ra_name:'',save_track:true});
+    // 文件名由后端按「真机回放 日期 里程」拼好，界面直接用返回值，别再自己猜
+    const name=String((d&&d.saved_name)||'').trim();
+    if(!name)throw new Error('后端没有返回轨迹名');
+    await call('track_select',{school_code:session.school_code,ra_name:areaName,files:[name]});
+    trackSelectedCache=[name];
+    writeReplayState({name,prev:prevSelection,label:String(rec.when||'')});
     renderTrackMultiPanel();
-    if(typeof refreshTrackHint==='function')refreshTrackHint();
-    if(hint)hint.textContent='已导入并勾选「'+name+'」，这次跑步就用它的走线重新生成。';
-    setTimeout(closeReplayPanel,1200);
+    paintReplayLock();
+    if(hint)hint.textContent='已导入「'+name+'」，这次跑步就用它的走线重新生成。';
+    say('真机回放就绪：'+name);
   }catch(e){
-    if(hint)hint.textContent='导入失败：'+e.message;
+    if(hint)hint.textContent='导入失败：'+((e&&e.message)||e);
+    say('真机回放导入失败：'+((e&&e.message)||e));
   }finally{
     replayBusy=false;
   }
+}
+async function cancelReplay(){
+  const state=readReplayState();
+  if(!state)return;
+  const areas=session?(session.run_areas||[]):[];
+  const area=areas[Number(($('sel-area')&&$('sel-area').value)||0)];
+  const areaName=area?String(area.raName||''):'';
+  const back=(state.prev||[]).filter(n=>n&&n!==state.name);
+  try{
+    if(areaName)await call('track_select',{school_code:session.school_code,ra_name:areaName,files:back});
+    trackSelectedCache=back;
+  }catch(e){}
+  writeReplayState(null);
+  renderTrackMultiPanel();
+  paintReplayLock();
+  const bar=$('run-note');if(bar)bar.textContent='已取消真机回放，改回按勾选的轨迹生成。';
 }
 if($('btn-replay-record'))$('btn-replay-record').addEventListener('click',()=>{
   const p=$('replay-panel');
   if(p&&!p.hidden){closeReplayPanel();return;}
   openReplayPanel();
 });
+if($('replay-clear'))$('replay-clear').addEventListener('click',cancelReplay);
 if($('btn-replay-close'))$('btn-replay-close').addEventListener('click',closeReplayPanel);
 if($('replay-list'))$('replay-list').addEventListener('click',(ev)=>{
   const btn=ev.target.closest('[data-replay]');
@@ -2980,7 +3041,9 @@ let recMonths=[],recMonth=0;
 async function loadRecords(){
   const box=$('rec-list');
   if(!session){box.innerHTML='<div class="empty-tip">登录后查看真实记录</div>';return;}
-  box.innerHTML='<div class="empty-tip">加载中…</div>';$('mchips').innerHTML='';
+  // 以前每次进记录页都把列表清成"加载中…"，网慢一点整块就空白闪一下。
+  // 现在只有列表本来就是空的才显示占位，否则让它原地待着，数据回来再整体替换。
+  if(!box.children.length)box.innerHTML='<div class="empty-tip">加载中…</div>';
   try{
     const d=await call('have_yd_info',sportBody());
     const data=d.data||{};
