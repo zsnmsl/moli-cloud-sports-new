@@ -283,7 +283,7 @@ async def login(
     user: str, password: str, uuid: str, device_name: str,
     school_url: str, school_code: str, preferred_path: str = "",
 ) -> dict:
-    data = json.dumps(
+    body = json.dumps(
         {"password": password, "schoolId": school_code, "userName": user, "type": "1"},
         separators=(",", ":"),
     )
@@ -294,9 +294,12 @@ async def login(
         last_message = "登录失败"
         for path in paths:
             url = _endpoint(school_url, path)
-            content = await creat_request_async(url, data, uuid, device_name, token="")
-            data = content.get("data") if isinstance(content, dict) else None
-            token = data.get("token") if isinstance(data, dict) else None
+            content = await creat_request_async(url, body, uuid, device_name, token="")
+            # 注意：这里的回包变量不能叫 data —— 以前它把请求体 body 覆盖掉了，
+            # 于是第一条登录路径失败之后，第二条拿到的是回包 dict/None 当请求体，
+            # 直接 bytes(dict) 抛 TypeError，"多路径回退"实际上从来没生效过。
+            payload = content.get("data") if isinstance(content, dict) else None
+            token = payload.get("token") if isinstance(payload, dict) else None
             if token:
                 _login_path_cache[school_code] = path
                 logger.info("[login] 登录端点成功: %s", path)
@@ -595,6 +598,7 @@ async def yun_run(
     face_image_path: Optional[str] = None,
     face_image_paths: Optional[List[str]] = None,
     track_files: Optional[List[str]] = None,   # 界面勾选的轨迹；空 = 该跑区全部
+    lane_m: float = 0.0,                       # 多账号同跑时的车道偏移（沿法向，米）
 ) -> dict | None:
     t0 = time.monotonic()
     logger.info(
@@ -719,6 +723,7 @@ async def yun_run(
         fence=ra_run_area or "",
         # 界面勾选的轨迹（同一跑区多条时只在这几条里抽）；空 = 无可用轨迹
         track_files=track_files,
+        lane_m=lane_m,
     )
     if stride_range is not None:
         gen_kwargs["stride_range"] = stride_range

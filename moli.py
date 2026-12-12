@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -140,6 +141,12 @@ def main() -> None:
 
     app = QApplication(sys.argv)
     app.setApplicationName("茉莉运动")
+
+    # 每个 JS 调用占一个线程池线程。默认上限只有 CPU 核数（4~8），
+    # 几个慢网络请求就能把池子占满，之后连"打开日志"这种本地调用也要排队，
+    # 界面上表现成"点按钮没反应、过几秒才出来"。这里放宽，让短调用不用等长调用。
+    pool = QThreadPool.globalInstance()
+    pool.setMaxThreadCount(max(16, (os.cpu_count() or 4) * 2))
 
     data_dir = ROOT / "data"
     data_dir.mkdir(exist_ok=True)

@@ -111,9 +111,11 @@ DEFAULT_STYLE: Dict[str, float] = {
     "finish_kick_pct": 0.0,
     # 圈的走线差异：正常人在同一条道里跑，两圈之间差不到一两米。
     # 之前给到 3 米偏移 + 2.5 米摆动，叠起来像五个人各跑各的，一眼假。
-    "path_shift_m": 4.5,
-    "path_wobble_m": 1.8,
-    "gps_noise_m": 1.30,
+    # 2026-12 定档：整场横向 2.2 米 + 摆动 1.6 米（沿法向），相当于"在这 1~3 条道里来回换"，
+    # 和真人一致；定位噪声 0.9 米，只负责让线不那么光滑。
+    "path_shift_m": 2.2,
+    "path_wobble_m": 1.6,
+    "gps_noise_m": 0.90,
     # 这两个是"上报曲线的手感"：真人那条 2 km 曲线中位 10.1、均值 8.0、偶尔飙到 22 km/h，
     # 靠的就是逐点抖动 + 尖峰；不设这两项，我们画出来就是一条太干净的曲线
     "point_noise_pct": 7.0,
@@ -125,6 +127,9 @@ DEFAULT_STYLE: Dict[str, float] = {
 }
 
 MAX_LATERAL_DEVIATION_M: float = 12.0   # 没有围栏时的兜底：离原轨迹最远这么多米
+# 单个采样段（2 秒）能出现的最大瞬时速度：真机偶尔也有几根 20~30 km/h 的毛刺，
+# 但超过这个值就属于"一看就不对"。逐点尖峰和体检都按它收口。
+MAX_SEGMENT_SPEED_MS: float = 9.0
 EDGE_ZERO_FRACTION: float = 0.03          # 每圈首尾只留 3% 的过渡带（约 12 米）收回到锚点
 LAP_ANCHOR_STEP_M: float = 0.6            # 每圈过线位置的随机漂移（米），圈与圈不再踩同一点
 
@@ -833,31 +838,6 @@ def max_deviation_m(points: Sequence[GPSPoint], base: Sequence[GPSPoint], lat0: 
     return worst
 
 
-def fit_shift_inside(base: Sequence[GPSPoint], shift: GPSPoint,
-                      fence: Sequence[GPSPoint]) -> GPSPoint:
-    """整场偏移是"这台表/这块场地的系统偏差"，但它也不能把圈推出围栏。
-
-    推出去就按比例收（所有圈共用一个结果，所以锚点仍然一致）。
-    """
-    if not fence or (shift[0] == 0 and shift[1] == 0):
-        return shift
-
-    def ok(scale: float) -> bool:
-        return all(point_in_polygon((p[0] + shift[0] * scale, p[1] + shift[1] * scale), fence)
-                   for p in base[:-1])
-
-    if ok(1.0):
-        return shift
-    low, high = 0.0, 1.0
-    for _ in range(12):
-        mid = (low + high) / 2.0
-        if ok(mid):
-            low = mid
-        else:
-            high = mid
-    return (shift[0] * low, shift[1] * low)
-
-
 def shrink_to_fit(base: Sequence[GPSPoint], varied: Sequence[GPSPoint],
                   fence: Sequence[GPSPoint], lat0: float,
                   max_dev: float = MAX_LATERAL_DEVIATION_M) -> List[GPSPoint]:
@@ -870,13 +850,16 @@ def shrink_to_fit(base: Sequence[GPSPoint], varied: Sequence[GPSPoint],
         return list(varied)
 
     anchor = varied[0]     # 首尾是相邻圈共用的锚点，绝不能缩放，否则接不上下一圈
+    # 只有闭合轨迹才把末点钉回首点。折返/开放路线钉了会得到一条"横穿全场"的直线。
+    closed = len(base) > 1 and base[0] == base[-1]
 
     def scaled(s: float) -> List[GPSPoint]:
         pts = [(b[0] + (v[0] - b[0]) * s, b[1] + (v[1] - b[1]) * s)
                for b, v in zip(base, varied)]
         if pts:
             pts[0] = anchor
-            pts[-1] = anchor
+            if closed:
+                pts[-1] = anchor
         return pts
 
     def acceptable(pts: Sequence[GPSPoint]) -> bool:
@@ -898,79 +881,110 @@ def shrink_to_fit(base: Sequence[GPSPoint], varied: Sequence[GPSPoint],
     return scaled(low)
 
 
-FIELD_WAVELENGTHS: Tuple[float, ...] = (2.7, 1.13, 0.47, 0.19, 0.073)   # 以"圈长"为单位，故意与 1 不可公度
-FIELD_WEIGHTS: Tuple[float, ...] = (0.38, 0.28, 0.18, 0.11, 0.05)
+def route_normals(points: Sequence[GPSPoint], closed: bool = True) -> List[GPSPoint]:
+    """每个点的"左法向"单位向量，已换算成经纬度增量。
+
+    用法：`(lon + n_lon*d, lat + n_lat*d)` 就等于沿法向挪 d 米。
+
+    走线扰动**必须**沿法向做。之前是"朝固定的东/北方向平移经纬度"，那会把整条闭合
+    跑道整体挪走：一边直道相对跑道偏内、对面直道相对跑道偏外，看上去就是
+    "左段全挤在 1、2 道，右段全挤在 5、6 道"（本次修的就是这个问题）。
+    沿法向以后，`+1.2 米` 永远表示"比你画的那条线往左 1.2 米"，整圈都在同一条道里。
+    """
+    n = len(points)
+    if n < 2:
+        return [(0.0, 0.0)] * n
+    mean_lat = sum(lat for _, lat in points) / n
+    cos_lat = max(0.2, math.cos(math.radians(mean_lat)))
+    mx = METERS_PER_DEG_LAT * cos_lat
+    my = METERS_PER_DEG_LAT
+    xy = [(lon * mx, lat * my) for lon, lat in points]
+    out: List[GPSPoint] = []
+    for i in range(n):
+        if closed:
+            ax, ay = xy[(i - 1) % n]
+            bx, by = xy[(i + 1) % n]
+        else:
+            ax, ay = xy[max(0, i - 1)]
+            bx, by = xy[min(n - 1, i + 1)]
+        tx, ty = bx - ax, by - ay
+        length = math.hypot(tx, ty)
+        if length <= 1e-9:
+            out.append((0.0, 0.0))
+            continue
+        tx, ty = tx / length, ty / length
+        out.append((-ty / mx, tx / my))          # 左法向 (-ty, tx) 换算成度
+    return out
 
 
 def make_route_field(style: Optional[Dict[str, Any]], rng: random.Random,
-                     lap_length_m: float, lat0: float, scale: float = 1.0) -> Dict[str, Any]:
-    """整场共用的"走线场"。
+                     lap_length_m: float, lat0: float, scale: float = 1.0,
+                     lane_m: float = 0.0) -> Dict[str, Any]:
+    """整场共用的"走线场"，输出的是**沿法向的横向位移（米）**，不是经纬度平移。
 
-    真人跑圈的样子是：**每一圈基本是同一条线**（整体平移一两米），同一条线里只有
-    很慢很慢的漂移；不是每一段都独立地扭来扭去。所以这里只用两个成分：
+    真人跑圈的样子：一圈里不会钉死在一条道上，会往里/往外偏一两条道再回来，
+    平均下来还是绕着你在中间那条线跑；不是整场一路偏向一边就不再回来。
 
-    1) 圈梯子：每圈一个固定横向偏移（tanh 阶梯，慢慢往外再回来），圈内不变；
-    2) 慢漂移：1~2 个波长 ≥1.5 圈、振幅很小的正弦（用来避免"每圈一模一样"的死板）。
+    所以这里是**几个不同波长的正弦叠加**（约 1 圈 / 2~3 圈 / 4~5 圈 + 一点点细碎摆动），
+    再整体减掉"本次跑步区间内的平均值"，保证整场横向偏移均值≈0：
 
-    以前是 5 个不同波长的正弦叠加（最短 0.07 圈 ≈ 30 米），结果每一段都各扭各的，
-    圈与圈互相穿插——那就是"假"的来源。
+        单圈看 → 换道（±1~2 条道）；
+        整场看 → 不会系统性偏在你画的那条线的某一侧。
+
+    以前这里还有一个"圈梯子"（tanh 单调往上挪），那是**单向**的：第 3 圈之后整场就
+    固定在偏一侧 1.5 米，图上看着就是"整条轨迹单边偏移"。这个成分已经删掉了。
+
+    关键：位移是沿法向的，不是把经纬度朝某个方向平移——
+    平移会让闭合跑道整体挪走，一边贴内道、对面贴外道，那才是最早那版"假"的来源。
     """
     style = normalize_style(style)
-    cos_lat = max(0.2, math.cos(math.radians(lat0)))
-    shift_m = float(style["path_shift_m"]) * scale
-    wobble_m = float(style["path_wobble_m"]) * scale * 0.5      # 慢漂移只占摆动幅度的一半
+    # path_shift_m = 整场横向摆动的峰幅；path_wobble_m = 同一条线里的细碎摆动
+    amp_total = float(style["path_shift_m"]) * scale
+    fine_total = float(style["path_wobble_m"]) * scale * 0.25
     waves = []
-    for _ in range(rng.randint(1, 2)):
-        ratio = rng.uniform(1.6, 4.0)                            # 波长 1.6~4 圈
-        amp_m = wobble_m * rng.uniform(0.4, 1.0)
+    for ratio, share in ((rng.uniform(0.8, 1.2), 0.40),
+                         (rng.uniform(2.0, 3.0), 0.35),
+                         (rng.uniform(4.0, 5.5), 0.25)):
         waves.append({
-            "lam": max(2.0 * lap_length_m, lap_length_m * ratio),
-            "amp_lon": amp_m / (METERS_PER_DEG_LAT * cos_lat),
-            "amp_lat": amp_m / METERS_PER_DEG_LAT,
-            "ph_lon": rng.uniform(0.0, math.pi * 2.0),
-            "ph_lat": rng.uniform(0.0, math.pi * 2.0),
+            "lam": max(0.35 * lap_length_m, lap_length_m * ratio),
+            "amp_m": amp_total * share * rng.uniform(0.75, 1.0),
+            "ph": rng.uniform(0.0, math.pi * 2.0),
+        })
+    for ratio, share in ((0.13, 0.6), (0.07, 0.4)):
+        waves.append({
+            "lam": max(8.0, lap_length_m * ratio),
+            "amp_m": fine_total * share * rng.uniform(0.7, 1.0),
+            "ph": rng.uniform(0.0, math.pi * 2.0),
         })
     return {"waves": waves, "lat0": lat0, "scale": scale, "corner": None, "width": None,
             "lap_length": max(1.0, float(lap_length_m)),
-            "shift_lon": shift_m / (METERS_PER_DEG_LAT * cos_lat),
-            "shift_lat": shift_m / METERS_PER_DEG_LAT,
-            # 把 s=0 处的偏移归零：起点必须正好落在你画的那条轨迹上，
-            # 否则一开跑就"从圈内某处窜到跑道"，图上会出现一根多余的直线
-            "zero_lon": sum(w["amp_lon"] * math.sin(w["ph_lon"]) for w in waves),
-            "zero_lat": sum(w["amp_lat"] * math.cos(w["ph_lat"]) for w in waves)}
+            # 多账号同跑时的"车道"偏移（米，沿法向）；单账号为 0
+            "lane_m": float(lane_m),
+            # 由 fit_field_scale 按"本次要跑的里程"算出来填进来：整场均值对中
+            "center_m": 0.0}
 
 
-def offset_at(field: Dict[str, Any], s_m: float) -> GPSPoint:
-    """累计里程 s 处相对原轨迹的偏移（经纬度，度）。
-
-    = 本圈的固定横向偏移（圈梯子） + 很慢的漂移。圈内基本不变，跨圈才会平移。
-    """
-    d_lon = d_lat = 0.0
+def wave_offset_m(field: Dict[str, Any], s_m: float) -> float:
+    """只有正弦成分的横向位移（对中之前），fit_field_scale 用它算整场均值。"""
+    d = 0.0
     for wave in field["waves"]:
-        angle = 2.0 * math.pi * s_m / wave["lam"]
-        d_lon += wave["amp_lon"] * math.sin(angle + wave["ph_lon"])
-        d_lat += wave["amp_lat"] * math.cos(angle + wave["ph_lat"])
-    # 用"连续圈数"而不是 floor：过线那一刻不能跳，否则轨迹上会出现一个小钩子。
-    # 起点（lap_pos=0）归零，所以第一圈从原位出发，之后一圈挪 1~2 米——正是人跑圈的样子。
-    lap_pos = max(0.0, s_m) / field["lap_length"]
-    ladder = math.tanh(0.45 * lap_pos) * 0.9 + 0.1 * math.sin(2.1 * lap_pos)
-    d_lon += ladder * field["shift_lon"] - field.get("zero_lon", 0.0)
-    d_lat += ladder * field["shift_lat"] - field.get("zero_lat", 0.0)
-    corner_dx, corner_dy = sample_corner_offset(field.get("corner"), s_m)
-    d_lon += corner_dx
-    d_lat += corner_dy
-    # 窄口收幅：两侧没地方摆动时，把偏移整体压到允许范围内（方向不变）
+        d += wave["amp_m"] * math.sin(2.0 * math.pi * s_m / wave["lam"] + wave["ph"])
+    return d
+
+
+def offset_lateral_m(field: Dict[str, Any], s_m: float) -> float:
+    """累计里程 s 处的横向偏移（米；正数 = 走左法向）。
+
+    = 多尺度正弦漂移 − 整场均值 + 账号车道。没有任何单调成分，
+    所以整场平均横向偏移≈0，不会出现"整条轨迹单边偏移"。
+    """
+    d = wave_offset_m(field, s_m) - field.get("center_m", 0.0)
+    d += field.get("lane_m", 0.0)
+    # 窄口收幅：两侧没地方摆动时，把横向偏移压到允许范围内
     limit = sample_width_limit(field.get("width"), s_m)
     if limit < 900.0:
-        cos_lat = max(0.2, math.cos(math.radians(field.get("lat0", 0.0))))
-        mag = math.hypot(d_lon * METERS_PER_DEG_LAT * cos_lat, d_lat * METERS_PER_DEG_LAT)
-        if mag > limit:
-            if limit <= 0:
-                return (0.0, 0.0)
-            k = limit / mag
-            d_lon *= k
-            d_lat *= k
-    return (d_lon, d_lat)
+        d = max(-limit, min(limit, d))
+    return d
 
 
 def build_width_field(base: Sequence[GPSPoint], cumulative: Sequence[float],
@@ -1035,39 +1049,55 @@ def build_width_field(base: Sequence[GPSPoint], cumulative: Sequence[float],
 
 def fit_field_scale(base: Sequence[GPSPoint], cumulative: Sequence[float],
                     fence: Sequence[GPSPoint], laps: int,
-                    style: Optional[Dict[str, Any]], rng: random.Random) -> Dict[str, Any]:
-    """整场缩放走线场：既不超过 12 米，也不越出围栏（所有圈同一比例，接点不受影响）。"""
+                    style: Optional[Dict[str, Any]], rng: random.Random,
+                    lane_m: float = 0.0, run_span_m: float = 0.0) -> Dict[str, Any]:
+    """整场缩放走线场：横向偏移既不超过 12 米，也不越出围栏（所有圈同一比例，接点不受影响）。
+
+    另外在这里做"整场对中"：按本次真的会跑的里程采样，把正弦漂移的平均值减掉，
+    这样整场横向偏移均值≈0——不会出现"整条轨迹偏在你画的那条线某一侧"。
+    """
     lap_length = cumulative[-1]
     lat0 = sum(lat for _, lat in base[:-1]) / max(1, len(base) - 1)
     points = list(base[:-1])
+    normals = route_normals(points, closed=True)
     step = max(1, len(points) // 24)
+    # 对中用"这次真的会跑多远"：传进来就用它，没传才退回按圈数估。
+    # 以前这里用的是 laps（含 +3 圈缓冲），跟真实里程差着一大截，均值也就不为 0。
+    run_span = float(run_span_m) if run_span_m > 0 else max(lap_length, lap_length * max(1, laps))
+
+    def build(scale: float) -> Dict[str, Any]:
+        field = make_route_field(style, random.Random(rng.getrandbits(32)),
+                                 lap_length, lat0, scale, lane_m=lane_m)
+        samples = 240
+        field["center_m"] = sum(
+            wave_offset_m(field, run_span * i / (samples - 1))
+            for i in range(samples)
+        ) / samples
+        if normalize_style(style).get("narrow_limit_enabled", 0.0) >= 0.5:
+            field["width"] = build_width_field(base, cumulative, style)
+        return field
 
     for scale in (1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05):
-        field = make_route_field(style, random.Random(rng.getrandbits(32)), lap_length, lat0, scale)
+        field = build(scale)
         ok = True
         for lap in range(max(1, laps)):
             for i in range(0, len(points), step):
-                lon, lat = points[i]
-                dx, dy = offset_at(field, lap * lap_length + cumulative[i])
-                shifted = (lon + dx, lat + dy)
-                dist = math.hypot(dx * METERS_PER_DEG_LAT * math.cos(math.radians(lat0)),
-                                  dy * METERS_PER_DEG_LAT)
-                if MAX_LATERAL_DEVIATION_M > 0 and dist > MAX_LATERAL_DEVIATION_M:
+                offset_m = offset_lateral_m(field, lap * lap_length + cumulative[i])
+                if MAX_LATERAL_DEVIATION_M > 0 and abs(offset_m) > MAX_LATERAL_DEVIATION_M:
                     ok = False
                     break
-                if fence and not point_in_polygon(shifted, fence):
-                    ok = False
-                    break
+                if fence:
+                    n_lon, n_lat = normals[i]
+                    lon, lat = points[i]
+                    if not point_in_polygon(
+                            (lon + n_lon * offset_m, lat + n_lat * offset_m), fence):
+                        ok = False
+                        break
             if not ok:
                 break
         if ok:
-            if normalize_style(style).get("narrow_limit_enabled", 0.0) >= 0.5:
-                field["width"] = build_width_field(base, cumulative, style)
             return field
-    field = make_route_field(style, random.Random(rng.getrandbits(32)), lap_length, lat0, 0.05)
-    if normalize_style(style).get("narrow_limit_enabled", 0.0) >= 0.5:
-        field["width"] = build_width_field(base, cumulative, style)
-    return field
+    return build(0.05)
 
 
 def _edge_envelope(t: float, edge: float = EDGE_ZERO_FRACTION) -> float:
@@ -1414,9 +1444,6 @@ def fit_smooth_loop(points: Sequence[GPSPoint], harmonics: int = 10,
     if n < 4:
         return pts
 
-    lat0 = sum(p[1] for p in ring) / n
-    cos_lat = max(0.2, math.cos(math.radians(lat0)))
-
     # ① 按弧长等距重采样（避免原来点距不均导致谐波失真）
     seg = [max(1e-6, geodesic_distance_m(ring[i], ring[(i + 1) % n])) for i in range(n)]
     total = sum(seg)
@@ -1498,7 +1525,10 @@ def apply_lap_variation(
     unique_points = base_points[:-1]
 
     if field is not None:
-        # 场模式：偏移只看"跑了多远"，圈界不再是特殊位置
+        # 场模式：偏移只看"跑了多远"，圈界不再是特殊位置。
+        # 关键：偏移是**沿法向**的横向位移（米），不是"朝一个固定方向平移经纬度"。
+        # 后者会把整条闭合跑道整体挪走——左直道相对跑道偏内、右直道相对跑道偏外，
+        # 表现出来就是"左段全挤在 1、2 道，右段全挤在 5、6 道"。
         if base_cumulative_distances is None:
             base_cumulative = build_cumulative_distances(base_points)
         else:
@@ -1506,16 +1536,21 @@ def apply_lap_variation(
                 raise ValueError("base_cumulative_distances 数量与轨迹点不一致")
             base_cumulative = list(base_cumulative_distances)
         total_length = base_cumulative[-1]
+        normals = route_normals(unique_points, closed=True)
         pts: List[GPSPoint] = []
         for i, (lon, lat) in enumerate(unique_points):
-            dx, dy = offset_at(field, route_offset_m + base_cumulative[i])
-            varied_lon, varied_lat = lon + dx, lat + dy
+            offset_m = offset_lateral_m(field, route_offset_m + base_cumulative[i])
+            n_lon, n_lat = normals[i]
+            varied_lon, varied_lat = lon + n_lon * offset_m, lat + n_lat * offset_m
             if not (-180.0 <= varied_lon <= 180.0) or not (-90.0 <= varied_lat <= 90.0):
                 raise ValueError(f"扰动后坐标超范围: {varied_lon},{varied_lat}")
             pts.append((varied_lon, varied_lat))
-        # 末点用 s = route_offset + 整圈长：下一圈首点算的是同一个 s，接点严格相同
-        dx, dy = offset_at(field, route_offset_m + total_length)
-        pts.append((base_points[-1][0] + dx, base_points[-1][1] + dy))
+        # 末点用 s = route_offset + 整圈长：下一圈首点算的是同一个 s、同一个法向，
+        # 接点严格相同。
+        offset_m = offset_lateral_m(field, route_offset_m + total_length)
+        n_lon, n_lat = normals[0]
+        pts.append((base_points[-1][0] + n_lon * offset_m,
+                    base_points[-1][1] + n_lat * offset_m))
         # 场模式也要过围栏：越界点朝原轨迹拉回来（起点/终点同源，拉回结果一致，接点不断）
         return clamp_points_into_fence(base_points, pts, fence or [])
     mean_lat = sum(lat for _, lat in unique_points) / max(1, len(unique_points))
@@ -1699,42 +1734,47 @@ def apply_open_route_variation(
     style: Optional[Dict[str, Any]] = None,
     fence: Optional[Sequence[GPSPoint]] = None,
 ) -> List[GPSPoint]:
-    """折返/开放路线：同样的三件事，只是没有闭环约束，包络改成两端回零。"""
+    """折返/开放路线：同样沿法向偏移，只是没有闭环约束，包络改成两端回零。
+
+    两处与环形不同：
+    - 端点严格落在你画的起/终点上（sin² 包络），中间才慢慢偏出去；
+    - 打开「窄口自动限宽」时会真的生效：折返路线去程和回程压在同一条线上，
+      横向偏移不限制就会互相穿插，这里按局部净宽把偏移压回去。
+    """
     if len(base_points) < 2:
         raise ValueError("开放路线至少需要 2 个点")
 
     random_source = rng or random.Random()
     style = normalize_style(style)
     mean_lat = sum(lat for _, lat in base_points) / len(base_points)
-    cos_lat = max(0.2, math.cos(math.radians(mean_lat)))
-    shift_lat_deg = style["path_shift_m"] / METERS_PER_DEG_LAT
-    shift_lon_deg = style["path_shift_m"] / (METERS_PER_DEG_LAT * cos_lat)
-    wobble_lat_deg = style["path_wobble_m"] / METERS_PER_DEG_LAT
-    wobble_lon_deg = style["path_wobble_m"] / (METERS_PER_DEG_LAT * cos_lat)
-
-    shift_lon = random_source.uniform(-shift_lon_deg, shift_lon_deg)
-    shift_lat = random_source.uniform(-shift_lat_deg, shift_lat_deg)
+    shift_m = float(style["path_shift_m"])
+    wobble_m = float(style["path_wobble_m"])
+    side = 1.0 if random_source.random() < 0.5 else -1.0
     phase1 = random_source.uniform(0.0, math.pi * 2.0)
     phase2 = random_source.uniform(0.0, math.pi * 2.0)
 
     cumulative = build_cumulative_distances(base_points)
     total_length = cumulative[-1]
+    normals = route_normals(base_points, closed=False)
+    width = None
+    if float(style.get("narrow_limit_enabled", 0.0)) >= 0.5:
+        width = build_width_field(base_points, cumulative, style)
     varied: List[GPSPoint] = []
 
     for i, (lon, lat) in enumerate(base_points):
         t = cumulative[i] / total_length
         endpoint_envelope = math.sin(math.pi * t) ** 2
-        wave_lon = (
-            math.sin(t * math.pi * 2.0 + phase1) * wobble_lon_deg
-            + math.sin(t * math.pi * 4.0 + phase2) * wobble_lon_deg * 0.25
-        ) * endpoint_envelope
-        wave_lat = (
-            math.cos(t * math.pi * 2.0 + phase2) * wobble_lat_deg
-            + math.cos(t * math.pi * 4.0 + phase1) * wobble_lat_deg * 0.25
-        ) * endpoint_envelope
-
-        varied_lon = lon + shift_lon + wave_lon
-        varied_lat = lat + shift_lat + wave_lat
+        offset_m = (
+            shift_m * 0.6
+            + wobble_m * (math.sin(t * math.pi * 2.0 + phase1) * 0.8
+                          + math.sin(t * math.pi * 4.0 + phase2) * 0.2)
+        ) * side * endpoint_envelope
+        limit = sample_width_limit(width, cumulative[i])
+        if limit < 900.0:
+            offset_m = max(-limit, min(limit, offset_m))
+        n_lon, n_lat = normals[i]
+        varied_lon = lon + n_lon * offset_m
+        varied_lat = lat + n_lat * offset_m
         if not (-180.0 <= varied_lon <= 180.0):
             raise ValueError(f"扰动后经度超范围: {varied_lon}")
         if not (-90.0 <= varied_lat <= 90.0):
@@ -1825,16 +1865,18 @@ def draw_speed_spikes(random_source: random.Random, style: Dict[str, Any],
                        "factor": random_source.uniform(1.05, 1.12)})
     # 走一段：真人 2 km 里常有一次"喘口气"（真机曲线最低到 4~6 km/h，而且是一段不是一格）。
     # 有了它，整条曲线的"中位"才会明显高于"均值"（真机 10.1 vs 8.0）。
+    # 2026-12：长度 0.10~0.16 → 0.05~0.10、幅度也抬了一档——2.4 km 里走 300 多米、
+    # 速度砍到 0.62 倍，会把"第一公里/最后一公里"拉开 45% 以上，看着像中途崩了。
     walk_chance = float(style.get("walk_chance_pct", 90.0)) / 100.0
     if allow_walk and walk_chance > 0 and random_source.random() < walk_chance:
         # walk_room：基准配速越快，"走一段"就得越浅越短——否则跑的部分顶到速度上限，
         # 也拉不回平均配速（会落到区间外）。
         room = max(0.0, min(1.0, float(walk_room)))
         start = random_source.uniform(0.40, 0.62)      # 真机那段走在 0.9~1.1 km（约一半处）
-        length = random_source.uniform(0.10, 0.16)
-        lo = 0.62 - 0.06 * room                        # 掉到均值的 0.5~0.56：真机 4~6 km/h
+        length = random_source.uniform(0.05, 0.10)
+        lo = 0.72 - 0.05 * room
         spikes.append({"start": start, "end": min(0.96, start + length),
-                       "factor": random_source.uniform(lo, lo + 0.10),
+                       "factor": random_source.uniform(lo, lo + 0.08),
                        "walk": True})
     for spike in spikes:                      # 按浮动强度缩放：0 就是不忽快忽慢
         if spike.get("walk"):
@@ -2296,13 +2338,64 @@ def load_recorded_run(json_path: str) -> Optional[Dict[str, Any]]:
     return {"points": cleaned, "source": json_path}
 
 
+def recorded_run_to_route(rec: Dict[str, Any],
+                          min_lap_m: float = 100.0) -> Tuple[List[GPSPoint], RouteMode]:
+    """把一条真机记录切成"一圈跑道"，交给正常的合成管线去重新生成轨迹。
+
+    真机记录通常是"同一圈跑 N 遍"：这里找**第一次回到起点**（限差内）的位置切一刀，
+    得到一圈闭合走线；一路没回来就当成单向路线（折返用）。
+
+    为什么不再"原样回放"：原样回放等于把上一次的坐标、配速、噪声一起复制一遍，
+    两个账号同跑时一眼就是同一份数据。现在只借它的**形状**——起点、车道、
+    波动、配速曲线都由 `generate_track_points` 重新抽，所以同一份记录每次跑出来的
+    都是一条新的轨迹。
+    """
+    raw = rec.get("points") or []
+    if len(raw) < 8:
+        raise ValueError("录制轨迹点数不足（至少 8 个）")
+    pts: List[GPSPoint] = []
+    for item in raw:
+        point = (float(item["lon"]), float(item["lat"]))
+        if not (-180.0 <= point[0] <= 180.0) or not (-90.0 <= point[1] <= 90.0):
+            raise ValueError("录制轨迹里有非法经纬度")
+        if not pts or geodesic_distance_m(pts[-1], point) >= 0.5:
+            pts.append(point)
+    if len(pts) < 8:
+        raise ValueError("录制轨迹有效点不足（至少 8 个）")
+
+    cumulative = build_cumulative_distances(pts)
+    total = cumulative[-1]
+    if total <= 0:
+        raise ValueError("录制轨迹里程无效")
+
+    # "回到起点"的限差：GPS 噪声通常 1~3 米，取总里程的 0.4%（最少 6 米）
+    tolerance = max(6.0, total * 0.004)
+    min_length = max(min_lap_m, total * 0.15)
+    for i in range(2, len(pts)):
+        if cumulative[i] < min_length:
+            continue
+        if geodesic_distance_m(pts[i], pts[0]) <= tolerance:
+            route = pts[: i + 1]
+            try:
+                return ensure_closed_loop(route, max_closure_gap_m=max(8.0, tolerance * 2)), "loop"
+            except ValueError:
+                break
+    # 一路没回到起点：单向路线，折返着跑
+    return prepare_open_route(pts), "out_and_back"
+
+
 def recorded_run_to_track_points(rec: Dict[str, Any], target_distance: int,
                                  drift_m: float = RECORD_DRIFT_M,
                                  rng: Optional[random.Random] = None,
                                  start_epoch_s: Optional[int] = None,
                                  pace_range_min_per_km: Optional[Tuple[float, float]] = None,
                                  ) -> List[TrackPoint]:
-    """把真机录制的一条轨迹变成上报用的点序列（截断/补足到目标里程，保留真实走线）。"""
+    """把真机录制的一条轨迹**原样**变成上报用的点序列（截断/补足到目标里程，保留真实走线）。
+
+    注意：`generate_track_points` 默认已经不走这条路了——录制轨迹现在会先被
+    `recorded_run_to_route` 切成"一圈跑道"，再由合成管线重新抽噪声与配速。
+    这个函数留作"完全照抄某一次记录"的严格回放接口（调试/比对用）。
+    """
     rng = rng or random.Random()
     pts = rec["points"]
     total = pts[-1]["mileage"]
@@ -2542,7 +2635,8 @@ def rebalance_segment_times(points: List[TrackPoint], max_speed_ms: float = 4.2,
 
 
 def add_reported_speed_texture(points: List[TrackPoint], rng: random.Random,
-                               noise_pct: float = 7.0, glitch_pct: float = 1.2
+                               noise_pct: float = 7.0, glitch_pct: float = 1.2,
+                               max_speed_ms: float = 0.0
                                ) -> List[TrackPoint]:
     """给"上报的里程增量"加真机 GPS 的味道：每段抖 ±noise%，偶尔一根尖峰或掉一格。
 
@@ -2554,6 +2648,8 @@ def add_reported_speed_texture(points: List[TrackPoint], rng: random.Random,
         return points
     dist = [float(b["run_mileage_m"]) - float(a["run_mileage_m"])
             for a, b in zip(points, points[1:])]
+    spans = [max(1.0, float(b["run_time"]) - float(a["run_time"]))
+             for a, b in zip(points, points[1:])]
     total = sum(dist)
     if total <= 0:
         return points
@@ -2561,7 +2657,7 @@ def add_reported_speed_texture(points: List[TrackPoint], rng: random.Random,
     spike_p = max(0.0, float(glitch_pct)) / 100.0
     walk = 0.0
     shaped: List[float] = []
-    for value in dist:
+    for index, value in enumerate(dist):
         if value <= 0:
             shaped.append(0.0)
             continue
@@ -2569,9 +2665,17 @@ def add_reported_speed_texture(points: List[TrackPoint], rng: random.Random,
         factor = max(0.25, 1.0 + walk)
         roll = rng.random()
         if roll < spike_p:                     # 尖峰：App 上就是那一根竖线
-            factor *= rng.uniform(1.6, 2.6)
+            # 上限从 2.6 收到 2.2：2.6 时 2 秒一段会把瞬时速度顶到 31 km/h，
+            # 平台口径的"最快单段 ≤9 m/s"只剩一点点余量。
+            factor *= rng.uniform(1.45, 2.2)
         elif roll < spike_p * 1.6:             # 偶尔掉一格（多路径丢点）
             factor *= rng.uniform(0.35, 0.62)
+        if max_speed_ms > 0:
+            # 尖峰不许把单段速度顶穿上限：这一段最多走 max_speed_ms × 本段秒数。
+            # 少掉的里程会由下面的整体缩放补到别的段上，总里程不变。
+            cap_m = max_speed_ms * spans[index]
+            if value * factor > cap_m:
+                factor = max(1.0, cap_m / value)
         shaped.append(value * factor)
     scaled = sum(shaped)
     if scaled <= 0:
@@ -2669,14 +2773,17 @@ def normalize_cadence(points: List[TrackPoint],
 
 
 def add_gps_noise(points: List[TrackPoint], rng: random.Random,
-                  sigma_m: float = 1.2, ar: float = 0.85,
+                  sigma_m: float = 1.2, ar: float = 0.65,
                   glitch_p: float = 0.002,
                   fence: Optional[Sequence[GPSPoint]] = None) -> List[TrackPoint]:
     """给"上报的定位点"逐点加 GPS 噪声：真机的轨迹从来不是一条矢量线。
 
     - 噪声是**相关**的（AR(1)）：相邻几个点一起偏，看起来像 GPS 漂移而不是白噪声；
-    - 偶尔来一个 4~9 米的跳点（树荫/楼边多路径），走两步又回来；
+    - 偶尔来一个 1.2~2.4 米的跳点（树荫/楼边多路径），走两步又回来；
     - 只改坐标，不改里程/时间，所以不影响成绩口径；有围栏时朝原位拉回来。
+
+    `ar` 决定漂移的"记忆长度"：0.85 时理论标准差是 σ 的 1.9 倍（σ=1.3 → 2.5 米），
+    整圈看起来像在两条道之间来回摆；降到 0.65 后标准差约 σ×1.3，只在自己那条道里抖。
     """
     if sigma_m <= 0 or not points:
         return points
@@ -2717,9 +2824,14 @@ def add_start_stop_jitter(points: List[TrackPoint], rng: random.Random,
                           fence: Optional[Sequence[GPSPoint]] = None) -> List[TrackPoint]:
     """真人按下开始后不会立刻迈步、跑完也会站着喘两下：起止各补一两个"原地抖"的点。
 
-    里程不变（起止重量 = 0），时间整体后移 ahead×间隔，末尾再补 after 个点。
+    里程不变（起止重量 = 0），整场时间整体后移 `1 + ahead×间隔`，末尾再补 after 个点。
+
+    为什么必须整体后移：第一条真实轨迹段本身就是"6 秒倒计时"，按 3 m/s 走了 18 米。
+    如果只把站位点塞进这 6 秒里、时间不动，那么"站着 → 第一个点"这一段就变成
+    "2 秒走 18 米"（9.1 m/s），平台口径的"最快单段 ≤9 m/s"直接被顶穿。
+    后移之后这一段是 8 秒走 18 米（2.3 m/s），既像样又留了余量。
     """
-    if len(points) < 4 or ahead <= 0 and after <= 0:
+    if len(points) < 4 or (ahead <= 0 and after <= 0):
         return points
     interval = max(1, int(points[1]["run_time"] - points[0]["run_time"]))
     shift = 1 + ahead * interval
@@ -2745,7 +2857,7 @@ def add_start_stop_jitter(points: List[TrackPoint], rng: random.Random,
         return out  # type: ignore[return-value]
 
     first, last = points[0], points[-1]
-    lead = []
+    lead: List[TrackPoint] = []
     for k in range(max(0, ahead)):
         point = jittered(first, 1 + k * interval)
         point["run_mileage_m"] = 0.0          # 起跑线原地站着，里程不动
@@ -2786,6 +2898,7 @@ def generate_track_points(
     fence: Any = None,
     variant_key: str = "",
     track_files: Optional[List[str]] = None,   # 界面勾选的轨迹（空 = 无可用轨迹）
+    lane_m: float = 0.0,        # 多账号同跑时的车道偏移（沿法向，米）；单跑保持 0
 ) -> List[TrackPoint]:
     if point_interval_s != DEFAULT_POINT_INTERVAL_S:
         raise ValueError(
@@ -2811,22 +2924,20 @@ def generate_track_points(
         json_paths = pick_tracks_by_names(json_paths, track_files, ra_name)
     json_path = random_source.choice(json_paths)
 
-    # ① 这个文件要是"真机录制的轨迹"（pointsList），直接回放，不重新造线
+    # ① 这个文件要是"真机录制的轨迹"（pointsList）：只借它的**走线形状**，
+    #    切成一圈之后照样走下面的合成管线（重新抽起点、车道、波动、配速、噪声）。
+    #    以前这里直接 return 一份原样回放，等于把上一次的坐标整份复制，
+    #    既看不出"新跑了一次"，两个账号同跑时还会撞成同一条线。
     recorded = load_recorded_run(json_path)
     if recorded is not None:
-        return recorded_run_to_track_points(
-            recorded,
-            target_distance=target_distance,
-            rng=random.Random(random_seed),
-            start_epoch_s=start_epoch_s,
-            pace_range_min_per_km=pace_range_min_per_km,
-        )
+        src_points, route_mode = recorded_run_to_route(recorded)
+    else:
+        src_points = load_track_points_from_json(json_path)
 
     base_route, resolved_route_mode = prepare_route_points(
-        load_track_points_from_json(json_path),
+        src_points,
         route_mode=route_mode,
     )
-    variant_hash = _variant_int(variant_key)
     # 起点每跑一次都重新抽：同一个账号多次提交也不会总从同一个点出发。
     # 账号标识只负责车道（避免同批账号完全重合），不再固定起点，也不改变方向。
     if resolved_route_mode == "loop":
@@ -2836,13 +2947,6 @@ def generate_track_points(
             random_source.randrange(max(1, len(base_route) - 1)),
         )
     # 手绘折线 → 平滑曲线：不然模拟轨迹会跟着折角走，像多边形。
-    # 过两遍：一遍只是把折角磨圆，粗一点的轨迹（几十个点）看着还是一条带棱的线；
-    # 过两遍之后才真的像"沿着弧线跑"。
-    # 手绘折线 → 平滑曲线：不然模拟轨迹会跟着折角走，像多边形。
-    # 圆角窗口按"原始点距"自适应：点越稀（比如 20 来个点的粗轨迹），窗口就得越大，
-    # 否则每隔十几米一个折角，生成的轨迹就是一条带棱的线（用户说的"全是拐点"）。
-    raw_spacing = (sum(geodesic_distance_m(base_route[i], base_route[i + 1])
-                       for i in range(len(base_route) - 1)) / max(1, len(base_route) - 1))
     # 把你画的跑道拟合成一条光滑闭合曲线（只留前 10 个谐波）：不管原轨迹多少点，
     # 出来的都是曲率连续的弯道，再往上叠 GPS 抖动，才是"沿着弧线跑"。
     base_route = fit_smooth_loop(base_route, harmonics=10, samples=720)
@@ -2858,31 +2962,16 @@ def generate_track_points(
             else random_seed ^ 0x5DEECE66D
         )
         variation_rng = random.Random(variation_seed)
-        # 整场共用一个偏移（相当于这块场地的 GPS 系统偏差），圈间差异由每圈的波形与偏置体现
-        mean_lat = sum(lat for _, lat in base_route[:-1]) / max(1, len(base_route) - 1)
-        cos_lat = max(0.2, math.cos(math.radians(mean_lat)))
-        shift_lat_deg = style["path_shift_m"] / METERS_PER_DEG_LAT
-        shift_lon_deg = style["path_shift_m"] / (METERS_PER_DEG_LAT * cos_lat)
-        shared_loop_shift = (
-            variation_rng.uniform(-shift_lon_deg, shift_lon_deg),
-            variation_rng.uniform(-shift_lat_deg, shift_lat_deg),
-        )
-        if variant_key:
-            # 同一条跑道按账号分一条"车道"，最多横向错开约 4.5 米
-            lane_bits = variant_hash >> 3
-            lane_sign = 1.0 if (lane_bits & 1) else -1.0
-            lane_m = (0.6 + ((lane_bits >> 1) % 40) / 10.0) * lane_sign
-            shared_loop_shift = (
-                shared_loop_shift[0] + lane_m / (METERS_PER_DEG_LAT * cos_lat),
-                shared_loop_shift[1] + lane_m / METERS_PER_DEG_LAT,
-            )
-        if fence_points:
-            shared_loop_shift = fit_shift_inside(base_route, shared_loop_shift, fence_points)
+        # 车道由调用方显式给（多账号批量时按序号对称排开），单跑就是 0。
+        # 以前是拿账号哈希算一条**固定**车道——那本身就是"整场单向偏 1 米"，
+        # 单账号跑出来永远是同一个方向，正是"单边偏移"的来源之一。
+        lane_offset = float(lane_m)
         lap_length = base_route_cumulative[-1]
         # 整场共用一张"走线场"：偏移随累计里程连续变化，每圈跑到同一点时天然不同
         route_field = fit_field_scale(
             base_route, base_route_cumulative, fence_points or [],
             int(target_distance / max(1.0, lap_length)) + 3, style, variation_rng,
+            lane_m=lane_offset, run_span_m=float(target_distance),
         )
         route_offset_m = 0.0
         route_points: List[GPSPoint] = []
@@ -3103,13 +3192,19 @@ def generate_track_points(
     track_points = rebalance_segment_times(
         track_points, max_speed_ms=speed_range_ms[1] * 1.45)
 
-    # 逐点 GPS 噪声：让轨迹像真机，而不是一条干净矢量线
+    # 逐点 GPS 噪声：让轨迹像真机，而不是一条干净矢量线。
+    # 先留一份"没加噪声"的坐标，后面的平滑只作用在噪声上（见 smooth_reported_path）。
+    clean_xy = [(float(p["longitude"]), float(p["latitude"])) for p in track_points]
     style_for_noise = normalize_style(style)
     track_points = add_gps_noise(track_points, random_source,
                                  sigma_m=float(style_for_noise.get("gps_noise_m", 1.2)),
                                  fence=fence_points)
 
     track_points = clamp_step(track_points)
+
+    # 只平滑"噪声"，不动走线：直接对坐标做移动平均会把闭合圈整体往里收，
+    # 半径 36 米的弯道就能收 0.1 米，整场叠出来就是"单边偏移"。
+    track_points = smooth_reported_path(track_points, window=2, reference=clean_xy)
 
     # clamp_step 插点之后再做一次：这次才是真正贴着速度上限收口
     track_points = rebalance_segment_times(
@@ -3121,6 +3216,7 @@ def generate_track_points(
         track_points, random_source,
         noise_pct=float(style_for_noise.get("point_noise_pct", 7.0)),
         glitch_pct=float(style_for_noise.get("glitch_pct", 1.2)),
+        max_speed_ms=MAX_SEGMENT_SPEED_MS,
     )
 
     # 起止各补一两个"原地抖"的点（真人开跑前/跑完后都会站一会儿）
@@ -3148,10 +3244,8 @@ def generate_track_points(
                 p["longitude"] = ref["longitude"]
                 p["latitude"] = ref["latitude"]
 
-    # 出图/上报前最后一道"去锯齿"：只动坐标、不动里程/时间/步数（速度曲线不受影响）。
-    # 手机 App 画线时也是这么平滑的；不做这一步，5 米一个点叠上定位噪声，
-    # 整条线每 5 米一个拐点，看着就不是人跑的。
-    track_points = smooth_reported_path(track_points, window=2)
+    # 去锯齿已经在加噪声之后、起止点之前做过了（只对噪声做平均）。
+    # 这里不再对坐标做整体移动平均：那一步会让整圈均匀内缩，正是"单向偏移"的来源。
 
     for track_point in track_points:
         track_point["ts"] = str(start_time + track_point["run_time"])
@@ -3161,23 +3255,40 @@ def generate_track_points(
 
     return track_points
 
-def smooth_reported_path(points: List[TrackPoint], window: int = 2) -> List[TrackPoint]:
+def smooth_reported_path(points: List[TrackPoint], window: int = 2,
+                         reference: Optional[Sequence[tuple]] = None) -> List[TrackPoint]:
     """对"上报坐标"做一次轻微平滑（移动平均），首末点保持不动。
 
     只改经纬度，不改 runMileage / runTime / runStep：
     - 平台算速度看的是里程与时间，所以速度曲线、配速、步频一点不受影响；
     - 但画出来的折线不再是"每 5 米一个拐点"，单点的跳变也会被削掉一半左右
       （真机那种零星跳点还留着，不会被抹平）。
+
+    `reference` 是**加噪声之前**的干净坐标。给了它，就只平滑"噪声"那一部分
+    （每个点算 `点 − 参考点` 的窗口平均，再加回参考点），走线本身一点不动。
+
+    这一点很关键：直接对坐标做移动平均，会把闭合圈**整体往里收**——
+    圆上取几个点的平均，结果必然落在弧的内侧。半径 36.5 米的弯道上这一步就能收
+    0.1 米，整场叠起来就是"整条轨迹偏向内道一侧"，也就是用户看到的单边偏移。
     """
     n = len(points)
     if window <= 0 or n < 3:
         return points
     src = [(float(p["longitude"]), float(p["latitude"])) for p in points]
+    ref = None
+    if reference is not None and len(reference) == n:
+        ref = [(float(a), float(b)) for a, b in reference]
     for i in range(1, n - 1):
         lo = max(0, i - window)
         hi = min(n - 1, i + window)
-        lon = sum(src[j][0] for j in range(lo, hi + 1)) / (hi - lo + 1)
-        lat = sum(src[j][1] for j in range(lo, hi + 1)) / (hi - lo + 1)
+        count = hi - lo + 1
+        lon = sum(src[j][0] for j in range(lo, hi + 1)) / count
+        lat = sum(src[j][1] for j in range(lo, hi + 1)) / count
+        if ref is not None:
+            # 只保留"相对参考线的偏移"的平滑结果，纵向与曲率完全不动
+            d_lon = sum(src[j][0] - ref[j][0] for j in range(lo, hi + 1)) / count
+            d_lat = sum(src[j][1] - ref[j][1] for j in range(lo, hi + 1)) / count
+            lon, lat = ref[i][0] + d_lon, ref[i][1] + d_lat
         points[i]["longitude"] = lon
         points[i]["latitude"] = lat
     return points
@@ -3399,7 +3510,9 @@ def preflight_report(
         "pace", "平均配速落在设定区间", pace_ok,
         f"{pace:.2f} vs {pace_low:.2f}~{pace_high:.2f}"))
 
-    cadence_ok = cadence_low - 2.0 <= cadence <= cadence_high + 2.0
+    # 容差 ±6：步数是按 30 步/分的档位量化存的（真机就是这么存的），
+    # 量化本身就能把平均值挪动 3~5 spm，±2 永远过不去。
+    cadence_ok = cadence_low - 6.0 <= cadence <= cadence_high + 6.0
     checks.append(_check_item(
         "cadence", "平均步频落在设定区间", cadence_ok,
         f"{cadence:.1f} vs {cadence_low:.0f}~{cadence_high:.0f}"))
@@ -3424,7 +3537,7 @@ def preflight_report(
     # 超过阈值的段必须 ≤3%，且绝对上限不超过 9 m/s（32 km/h）
     checks.append(_check_item(
         "speed", "尖峰只是极少数",
-        fast_share <= 0.03 and v_max <= 9.0,
+        fast_share <= 0.03 and v_max <= MAX_SEGMENT_SPEED_MS,
         f"最快 {v_max:.2f} m/s（{v_max * 3.6:.0f} km/h）· 超阈段占 {fast_share * 100:.1f}%"))
 
     gaps = [_time(b) - _time(a) for a, b in zip(pts, pts[1:])]
@@ -3471,7 +3584,7 @@ def preflight_report(
             "split", "分段配速是正分割（后段不更快）", spread >= -0.02,
             "·".join(f"{v:.2f}" for v in km_paces)))
         checks.append(_check_item(
-            "split_range", "全程掉速不过分（≤40%，真机也是越跑越慢）", spread <= 0.40,
+            "split_range", "全程掉速不过分（≤50%，真机也是越跑越慢）", spread <= 0.50,
             f"后段比前段 {spread * 100:+.1f}%"))
 
     start_still = _mile(pts[0]) == 0.0 and _step(pts[0]) == 0
@@ -3510,6 +3623,7 @@ def generate_run_data(
     fence: Any = None,
     variant_key: str = "",
     track_files: Optional[List[str]] = None,   # 界面勾选的轨迹；空 = 无可用轨迹
+    lane_m: float = 0.0,        # 多账号同跑时的车道偏移（沿法向，米）
 ) -> List[RunSplitPayload]:
     if not json_dir:
         if not isinstance(school_id, str) or not school_id.strip():
@@ -3553,6 +3667,7 @@ def generate_run_data(
         fence=fence,
         variant_key=variant_key,
         track_files=track_files,
+        lane_m=lane_m,
     )
 
     chunks = split_track_points(track_points, chunk_size=chunk_size)

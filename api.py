@@ -60,6 +60,7 @@ class UploadRequest(ValidateRequest):
     name: str = Field(min_length=1, max_length=80)
     overwrite: bool = False
     overwrite_file: str = ""  # 界面明确要覆盖的已有轨迹文件名（不带 .json）
+    school_code: str = Field(default="", max_length=64)  # 界面当前会话的学校；空则用后端单例
 
 
 def current_session() -> dict[str, Any]:
@@ -186,12 +187,23 @@ async def validate(request: ValidateRequest) -> dict[str, Any]:
 
 
 async def upload(request: UploadRequest) -> dict[str, Any]:
+    """保存轨迹。
+
+    `CURRENT` 是进程级单槽（只有 school_code + run_areas）。多账号来回切换时它可能还
+    指着上一个账号，于是"A 账号画的轨迹写进 B 账号的学校目录"。所以这里优先用请求里
+    带的 school_code（界面当前会话），只有没带才回退 CURRENT。
+    """
     session = current_session()
     checked = validate_track(session, request.run_area_index, request.points, request.route_type)
     area = session["run_areas"][request.run_area_index]
     ra_name = str(area.get("raName") or request.name).strip()
+    school_code = _check_path_part("school_code", request.school_code or session["school_code"])
+    if school_code != str(session.get("school_code") or ""):
+        services.logger.warning(
+            "[upload] 会话学校=%s 与请求学校=%s 不一致，按请求学校落盘",
+            session.get("school_code"), school_code)
     data = await services.api_track_upload(services.TrackUploadRequest(
-        school_code=session["school_code"],
+        school_code=school_code,
         ra_name=ra_name,
         track=[[point["lng"], point["lat"]] for point in checked["points"]],
         track_label=request.name,
@@ -223,24 +235,35 @@ async def resume(school_code: str, run_areas: list[dict]) -> dict[str, Any]:
 
 
 async def track_status(school_code: str, ra_names: list[str]) -> dict[str, Any]:
-    """一次查多个跑区在本机有没有轨迹文件，返回缺失的跑区名。"""
+    """一次查多个跑区在本机能不能跑（有没有**勾选**轨迹），返回不能跑的跑区名。
+
+    注意判据是"勾选"而不是"目录里有文件"：跑步时只会在勾选的轨迹里随机，
+    一条都没勾的跑区即使目录里有十条 json 也跑不了。以前这里只看目录有没有文件，
+    于是"有文件但没勾选"的跑区被报成可用，真点了开始跑步才失败。
+    """
     tracks_dir = _tracks_dir(school_code)
     missing: list[str] = []
+    details: list[dict[str, Any]] = []
     checked = 0
     for raw in ra_names[:100]:
         name = _check_path_part("ra_name", str(raw))
         checked += 1
-        if not tracks_dir.is_dir():
+        pool: list[str] = []
+        if tracks_dir.is_dir():
+            try:
+                pool = [Path(p).stem for p in track_gen.list_all_json_files(str(tracks_dir))]
+            except (FileNotFoundError, ValueError):
+                pool = []
+        chosen = track_tags.paths_for(school_code, name, tracks_dir)
+        if not chosen:
             missing.append(name)
-            continue
-        try:
-            files = track_gen.choose_json_files_by_ra_name(name, str(tracks_dir))
-        except (FileNotFoundError, ValueError):
-            missing.append(name)
-            continue
-        if not files:
-            missing.append(name)
-    return {"checked": checked, "missing": missing}
+            details.append({
+                "ra_name": name,
+                "files": len(pool),
+                "selected": len(track_tags.selected(school_code, name)),
+                "reason": "未勾选轨迹" if pool else "没有任何轨迹文件",
+            })
+    return {"checked": checked, "missing": missing, "details": details}
 
 
 async def track_query(school_code: str, ra_name: str = "", file: str = "") -> dict[str, Any]:
@@ -257,10 +280,16 @@ async def track_query(school_code: str, ra_name: str = "", file: str = "") -> di
         if file.casefold().endswith(".json"):
             file = file[:-5]
     tracks_dir = ROOT / "data" / "tracks" / school_code
-    paths = track_gen.list_all_json_files(str(tracks_dir)) if tracks_dir.is_dir() else []
+    paths: list[str] = []
+    if tracks_dir.is_dir():
+        try:
+            paths = track_gen.list_all_json_files(str(tracks_dir))
+        except (FileNotFoundError, ValueError):
+            # 目录存在但是空的：这是正常状态，要给界面友好提示，而不是抛"目录为空"
+            paths = []
     if not paths:
         return {"found": False, "files": [], "count": 0, "selected": [],
-                "message": "轨迹目录暂无 .json 文件，请去录入"}
+                "message": "轨迹目录暂无 .json 文件，请去绘制页画一条并保存"}
     selected = track_tags.selected(school_code, ra_name)
     if file:
         matches = [p for p in paths if Path(p).stem.casefold() == file.casefold()]

@@ -10,12 +10,11 @@ import logging.handlers
 import os
 import random
 import re
-import string
 import time
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -58,6 +57,19 @@ _DAILY_RUN_PATH = Path(__file__).resolve().parent / "data" / "daily_runs.json"
 def _run_key(school_code: str, user: str) -> str:
     """同校同学号才算同一个账号；不同学校相同学号可以同时跑。"""
     return f"{str(school_code or '').strip()}:{str(user or '').strip()}"
+
+
+def _batch_lane_offset(slot: int, total: int, max_lane_m: float = 1.6) -> float:
+    """批量跑时给每个账号分配一条**以 0 为中心对称**的车道偏移。
+
+    单个账号 = 0（完全不偏）；多个账号在 ±max_lane_m 之间等距排开且均值为 0，
+    整批走线仍然压在手绘轨迹两侧，不会整体偏一边。
+    """
+    total = max(1, int(total))
+    if total <= 1:
+        return 0.0
+    step = (2.0 * max_lane_m) / (total - 1)
+    return round(-max_lane_m + step * max(0, min(total - 1, int(slot))), 3)
 
 
 def _narrow_account_range(
@@ -308,13 +320,94 @@ def _daily_run_read() -> dict:
 
 
 def daily_run_status(school_code: str, user: str) -> dict:
-    """按学校+学号返回本机当天完成标记；日期变化自动变为未跑。"""
+    """本机记录的当天完成标记（离线兜底用；界面优先看 `api_daily_run` 的服务器结果）。"""
     today = datetime.now().strftime("%Y-%m-%d")
     key = f"{str(school_code or '').strip()}:{str(user or '').strip()}"
     row = _daily_run_read().get(key)
     done = isinstance(row, dict) and row.get("date") == today
     return {"school_code": str(school_code or ""), "user": str(user or ""),
-            "date": today, "done": done}
+            "date": today, "done": done, "source": "local"}
+
+
+_DAILY_CACHE: dict[str, tuple[float, dict]] = {}
+_DAILY_CACHE_TTL_S = 45.0
+
+
+def _rows_of_today(rows: list, today: str) -> list:
+    """从摊平后的记录里挑出今天的那些。日期字段可能是 "YYYY-MM-DD HH:MM:SS" 或只有年月。"""
+    out = []
+    for row in rows or []:
+        when = str(row.get("when") or "")
+        if when[:10] == today:
+            out.append(row)
+    return out
+
+
+def _row_qualified(row) -> bool:
+    value = row.get("qualified")
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip() in ("1", "Y", "y", "true", "True")
+
+
+async def api_daily_run(req: "DailyRunRequest"):
+    """今日是否已跑：以**服务器记录**为准，本机标记只在断网时兜底。
+
+    以前这里只读本机 `data/daily_runs.json`：换设备、清数据、或者用命令行跑完，
+    界面都会显示"今日未跑"，本质上只是程序自己记的一笔账。现在改成拉本学期的
+    运动记录，按日期比对今天有没有合格记录。
+
+    - 45 秒内的重复调用直接走缓存（界面每 60 秒轮询一次，不会把上游打爆）；
+    - 服务器拿不到数据时回落到本机标记，并在 `note` 里说明原因，不假装"未跑"。
+    """
+    school_code = str(req.school_code or "").strip()
+    user = str(req.user or "").strip()
+    today = datetime.now().strftime("%Y-%m-%d")
+    key = f"{school_code}:{user}"
+    now_mono = time.monotonic()
+    cache = _DAILY_CACHE.get(key)
+    if cache and not req.force and now_mono - cache[0] < _DAILY_CACHE_TTL_S:
+        return {**cache[1], "cached": True}
+
+    local = daily_run_status(school_code, user)
+    result = {**local, "date": today, "count": 0, "qualified_count": 0,
+              "source": "local", "note": ""}
+    try:
+        school_url = await resolve_school_url(school_code)
+        xn_list = await list_xn_year_xq_by_student_id(
+            school_url=school_url, token=req.token, uuid=req.uuid,
+            device_name=req.device_name,
+        )
+        if not xn_list:
+            raise AppError("服务器没有返回可用学期")
+        table_name = str(xn_list[0].get("value") or "")
+        raw = await crs_reocord_info_list(
+            school_url=school_url, token=req.token, uuid=req.uuid,
+            device_name=req.device_name, table_name=table_name,
+        )
+        import exporter
+        rows = exporter.extract_rows(raw or {})
+        today_rows = _rows_of_today(rows, today)
+        qualified = [row for row in today_rows if _row_qualified(row)]
+        result.update({
+            "done": bool(qualified),
+            "count": len(today_rows),
+            "qualified_count": len(qualified),
+            "source": "server",
+            "table_name": table_name,
+            "km": round(sum(float(row.get("km") or 0) for row in today_rows), 2),
+        })
+        # 服务器说今天跑过了，就把本机标记补上，断网时也能显示"已跑"
+        if qualified:
+            _daily_run_done(school_code, user)
+        logger.info("[daily_run] %s 今日记录=%d 合格=%d（服务器）",
+                    user or "-", len(today_rows), len(qualified))
+    except Exception as e:      # noqa: BLE001 - 网络/上游异常都退回本机标记
+        result["note"] = f"服务器记录读取失败，暂用本机标记：{getattr(e, 'detail', None) or e}"
+        logger.warning("[daily_run] 拉服务器记录失败 user=%s err=%s", user, e)
+
+    _DAILY_CACHE[key] = (now_mono, result)
+    return result
 
 
 def _daily_run_done(school_code: str, user: str) -> None:
@@ -322,6 +415,8 @@ def _daily_run_done(school_code: str, user: str) -> None:
     key = f"{str(school_code or '').strip()}:{str(user or '').strip()}"
     if key == ":":
         return
+    # 刚跑完就别再拿"45 秒前的缓存"糊弄界面了：下一次查询必须回服务器确认
+    _DAILY_CACHE.pop(key, None)
     data = _daily_run_read()
     today = datetime.now().strftime("%Y-%m-%d")
     row = data.get(key)
@@ -372,6 +467,9 @@ async def api_preflight(req: PreflightRequest) -> dict:
     pace_range = tuple(options["pace_range_min_per_km"])
     cadence_range = tuple(options["cadence_range_spm"])
     stride_range = tuple(options["stride_range_m"])
+    # 自检必须用"这次真要跑的那条轨迹"，否则自检挑的是目录里随便一条，
+    # 勾选状态和真实提交对不上（以前不传 track_files，等于在全校池子里瞎抽）。
+    picked = track_tags.selected(req.school_code, req.ra_name or "")
     try:
         payloads = await asyncio.to_thread(
             track_gen.generate_run_data,
@@ -380,9 +478,12 @@ async def api_preflight(req: PreflightRequest) -> dict:
             pace_range_min_per_km=pace_range, cadence_range_spm=cadence_range,
             stride_range=stride_range, random_seed=seed,
             style=dict(options["style"]),
+            track_files=picked or None,
         )
     except FileNotFoundError as e:
         raise AppError(f"先给这个学校画一条跑区轨迹再自检：{e}") from e
+    except ValueError as e:
+        raise AppError(f"自检生成失败：{e}") from e
     points = [point for batch in payloads for point in batch["cardPointList"]]
     report = track_gen.preflight_report(
         points, distance, pace_range, cadence_range, stride_range,
@@ -454,6 +555,8 @@ class YunRunRequest(BaseModel):
     metric_total: int = 0
     start_delay_s: float = 0.0          # 慢速任务延迟启动，用于多账号错峰
     defer: bool = False                 # 多账号快速模式：也转成后台任务，便于轮询进度
+    # 多账号同跑时的车道偏移（沿法向，米）：由批量入口按序号对称分配，单跑为 0
+    lane_m: float = 0.0
 
 
 class MultiRunRequest(BaseModel):
@@ -485,6 +588,9 @@ class MultiPreflightRequest(BaseModel):
     ra_name: str = ""
     area_mode: str = "single"
     multi_enabled: bool = True
+    # 没配账号级距离的账号要拿它当"主页单次距离"；以前这里读的是一个不存在的字段，
+    # 于是所有"没单独设距离"的账号预检都报 AttributeError。
+    target_distance: int = 2000
 
 
 class HaveYdInfoRequest(BaseModel):
@@ -492,6 +598,17 @@ class HaveYdInfoRequest(BaseModel):
     uuid: str
     device_name: str
     token: str
+
+
+class DailyRunRequest(BaseModel):
+    """今日是否已跑：以服务器记录为准，本机标记只做断网兜底。"""
+
+    school_code: str
+    uuid: str = ""
+    device_name: str = ""
+    token: str = ""
+    user: str = ""
+    force: bool = False       # 界面点"刷新"时绕过 45 秒缓存
 
 
 class TrackUploadRequest(BaseModel):
@@ -615,46 +732,64 @@ async def resolve_school_url(school_code: str) -> str:
 
 
 async def _do_yun_run(task_id: str, user: str, kwargs: dict, start_delay_s: float = 0.0):
-    """后台任务：执行一次跑步提交，全程 await。"""
-    if start_delay_s > 0:
-        logger.info("[_do_yun_run] task_id=%s 延迟 %.0f 秒启动", task_id, start_delay_s)
-        await asyncio.sleep(float(start_delay_s))
-    logger.info(
-        "[/yun_run] %s后台任务启动 task_id=%s 目标=%dm 人脸=%s",
-        "快速" if kwargs.get("fast") else "慢速",
-        task_id, kwargs.get("target_distance"),
-        "有" if kwargs.get("face_image_path") else "无",
-    )
-    await _mark_task(task_id, "running", _json.dumps(kwargs, ensure_ascii=False))
+    """后台任务：执行一次跑步提交，全程 await。
 
-    def _progress(payload: dict) -> None:
-        _mark_progress(task_id, payload)
-
+    三处容易踩的坑都在这里兜住了：
+    - 错峰 sleep 必须放在 try/finally 里，否则"延迟期间被取消"会让账号一直占着
+      `_running_users`、任务行永远停在 pending（界面一直转圈、按钮再也点不动）；
+    - `yun_run` 在"批列表为空"时会返回 None，以前被当成 done，还顺手写了"今日已跑"；
+    - 任务行的 result 不再写整份 kwargs（里面有 token 和设备号）。
+    """
+    run_key = _run_key(kwargs.get("school_code", ""), user)
+    temp_face_path = kwargs.get("face_image_path")
+    status, result_str = "failed", "任务没有正常结束"
     try:
+        if start_delay_s > 0:
+            logger.info("[_do_yun_run] task_id=%s 延迟 %.0f 秒启动", task_id, start_delay_s)
+            await asyncio.sleep(float(start_delay_s))
+        logger.info(
+            "[/yun_run] %s后台任务启动 task_id=%s 目标=%dm 人脸=%s",
+            "快速" if kwargs.get("fast") else "慢速",
+            task_id, kwargs.get("target_distance"),
+            "有" if kwargs.get("face_image_path") else "无",
+        )
+        await _mark_task(
+            task_id, "running",
+            f"目标 {int(kwargs.get('target_distance') or 0)} 米，正在上报",
+        )
+
+        def _progress(payload: dict) -> None:
+            _mark_progress(task_id, payload)
+
         result = await yun_run(**kwargs, on_progress=_progress)
+        if not isinstance(result, dict):
+            # 空轨迹 / 批列表为空：上游什么都没提交，绝不能记成"完成"
+            raise AppError("这次跑步没有产生任何上报包，成绩未提交（先确认该跑区勾选了轨迹）")
         # 没抛异常不代表成绩合格：finish 判不合格、或返回认不出来的，都记 failed
-        if isinstance(result, dict) and not result.get("qualified", True):
+        if not result.get("qualified", True):
             status, result_str = "failed", f"本次成绩不合格：{result.get('reason')}"
         else:
             status, result_str = "done", str(result)
+    except asyncio.CancelledError:
+        status, result_str = "failed", "任务被取消（客户端退出或账号被重新启动）"
+        logger.warning("[_do_yun_run] task_id=%s 被取消", task_id)
+        raise
     except AppError as e:
         status, result_str = "failed", e.detail
     except Exception as e:
         status, result_str = "failed", str(e)
         logger.exception("[_do_yun_run] task_id=%s 异常", task_id)
     finally:
-        _running_users.discard(_run_key(kwargs.get("school_code", ""), user))
-        temp_face_path = kwargs.get("face_image_path")
+        _running_users.discard(run_key)
         if temp_face_path:
             import os
             if os.path.exists(temp_face_path):
                 os.remove(temp_face_path)
                 logger.info("[/yun_run] 慢速: 临时人脸照片已删除 task_id=%s", task_id)
-
-    await _mark_task(task_id, status, result_str)
-    if status == "done":
-        _daily_run_done(kwargs.get("school_code", ""), user)
-    logger.info("[/yun_run] task_id=%s status=%s result=%s", task_id, status, result_str)
+        await _mark_task(task_id, status, result_str)
+        if status == "done":
+            _daily_run_done(kwargs.get("school_code", ""), user)
+        logger.info("[/yun_run] task_id=%s status=%s result=%s", task_id, status, result_str)
 
 
 async def api_yun_run(req: YunRunRequest):
@@ -736,6 +871,8 @@ async def api_yun_run(req: YunRunRequest):
             req.user, pace_rng, cadence_rng, stride_rng,
         )
 
+    if req.lane_m:
+        kwargs["lane_m"] = float(req.lane_m)
     if req.fast is not None:
         kwargs["fast"] = req.fast
     # 轨迹：必须明确勾选；未勾选 = 没有可用轨迹，不再回退整个目录。
@@ -787,6 +924,9 @@ async def api_yun_run(req: YunRunRequest):
                     os.remove(face_image_path)
                     logger.info("[/yun_run] 快速: 临时人脸照片已删除")
         logger.info("[/yun_run] 快速完成 耗时=%.2fs", (datetime.now() - start).total_seconds())
+        if not isinstance(result, dict):
+            # 与后台任务同一个判据：空轨迹什么都没提交，不能当成功返回给 CLI/SDK
+            raise AppError("这次跑步没有产生任何上报包，成绩未提交（先确认该跑区勾选了轨迹）")
         return {"result": result}
     else:
         _prune_tasks()
@@ -902,7 +1042,10 @@ async def api_multi_preflight(req: MultiPreflightRequest):
                     checked_areas = [fallback]
                     item["ra_name"] = str(fallback.get("raName") or "")
                     item["track_count"] = len(_multi_track_files(item["school_code"], item["ra_name"]))
-                    item["warnings"].append("没有带轨迹的随机候选跑区，已回退当前跑区；若该跑区也没有轨迹，提交会失败")
+                    item["warnings"].append("没有带轨迹的随机候选跑区，已回退当前跑区")
+                    if not item["track_count"]:
+                        # 回退跑区也没勾选轨迹 → 提交时一定会失败，不能报"可跑"
+                        raise AppError("没有任何跑区勾选了轨迹，请先在「选择轨迹」里勾选")
                 # 候选/回退里需要刷脸的跑区，才要求人脸
                 needs_face = any(str(a.get("runFaceStatus") or "") == "Y" for a in checked_areas)
                 if needs_face and face_count <= 0:
@@ -1014,6 +1157,8 @@ async def api_multi_run(req: MultiRunRequest):
                 vary_metrics=bool(req.vary_metrics),
                 metric_slot=idx,
                 metric_total=len(ids),
+                # 车道偏移：按序号在 0 两侧**对称**排开，单跑是 0
+                lane_m=_batch_lane_offset(idx, len(ids)),
             )
         except Exception as e:  # noqa: BLE001 - 单账号失败不拖累整组
             item["error"] = getattr(e, "detail", None) or str(e)
@@ -1322,6 +1467,8 @@ LEGACY_PATH_STYLES: tuple = (
     {"path_shift_m": 3.0, "path_wobble_m": 2.5, "gps_noise_m": 0.3},
     {"path_shift_m": 4.5, "path_wobble_m": 3.0, "gps_noise_m": 1.1},
     {"path_shift_m": 4.5, "path_wobble_m": 2.6, "gps_noise_m": 1.1},
+    {"path_shift_m": 4.5, "path_wobble_m": 1.8, "gps_noise_m": 1.3},
+    {"path_shift_m": 1.3, "path_wobble_m": 0.7, "gps_noise_m": 0.9},
 )
 
 RUN_OPTION_BOUNDS: dict[str, tuple[float, float]] = {
@@ -1559,27 +1706,38 @@ async def api_track_upload(req: TrackUploadRequest):
     tracks_dir = Path(__file__).resolve().parent / "data" / "tracks" / school_code
     tracks_dir.mkdir(parents=True, exist_ok=True)
 
-    existing = []
     try:
-        existing = track_gen.choose_json_files_by_ra_name(ra_name, str(tracks_dir), strict=True)
+        all_files = track_gen.list_all_json_files(str(tracks_dir)) if tracks_dir.is_dir() else []
     except (FileNotFoundError, ValueError):
-        existing = []
+        all_files = []
 
-    if req.overwrite and existing:
-        # 界面明确指定当前轨迹时，只覆盖当前选中的这一条；空则保留旧行为覆盖第一条。
+    # 只把"属于这块场地"的文件算进覆盖候选：<场地>.json 或 <场地>__*.json。
+    # 以前这里用 choose_json_files_by_ra_name 的结果，而那个函数早就退化成
+    # "返回目录里全部 .json"，于是 overwrite 默认 True 时会按名字排序覆盖第一条——
+    # 用「南操场」的点盖掉「北操场.json」就是这么来的。
+    area_key = file_area_name.casefold()
+
+    def _belongs_to_area(path) -> bool:
+        stem = Path(path).stem.casefold()
+        return stem == area_key or stem.startswith(area_key + "__")
+
+    area_files = [p for p in all_files if _belongs_to_area(p)]
+
+    if req.overwrite and req.overwrite_file:
+        # 界面明确指定了要覆盖哪一条：在整个目录里按文件名找
         target = None
-        if req.overwrite_file:
-            safe_name = str(req.overwrite_file).strip()
-            if not safe_name or safe_name in (".", "..") or any(c in safe_name for c in ("/", "\\")):
-                raise AppError("要覆盖的轨迹文件名不合法")
-            for path in existing:
-                if Path(path).stem == safe_name:
-                    target = Path(path)
-                    break
-            if target is None:
-                raise AppError("要覆盖的当前轨迹不存在，请重新选择轨迹")
-        else:
-            target = Path(existing[0])
+        safe_name = str(req.overwrite_file).strip()
+        if not safe_name or safe_name in (".", "..") or any(c in safe_name for c in ("/", "\\")):
+            raise AppError("要覆盖的轨迹文件名不合法")
+        for path in all_files:
+            if Path(path).stem == safe_name:
+                target = Path(path)
+                break
+        if target is None:
+            raise AppError("要覆盖的当前轨迹不存在，请重新选择轨迹")
+    elif req.overwrite and area_files:
+        # 没指定文件名：只覆盖本场地已有的那条（通常是 <场地>.json）
+        target = Path(area_files[0])
     else:
         base = tracks_dir / f"{file_area_name}.json"
         if not base.exists():
@@ -1611,30 +1769,28 @@ async def api_track_upload(req: TrackUploadRequest):
                     n += 1
                 target = tracks_dir / f"{file_area_name}__{n}.json"
 
-    target.write_text(_json.dumps(cleaned, ensure_ascii=False), encoding="utf-8")
+    # 先写临时文件再替换：写到一半被打断不会留下半截 JSON（之后读取会整条失败）
+    tmp = target.with_suffix(f".json.{os.getpid()}.tmp")
+    tmp.write_text(_json.dumps(cleaned, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(target)
 
-    all_files = []
+    pool_files = []
     try:
-        all_files = [
-            Path(p).stem
-            for p in track_gen.choose_json_files_by_ra_name(
-                ra_name, str(tracks_dir), strict=True
-            )
-        ]
+        pool_files = [Path(p).stem for p in track_gen.list_all_json_files(str(tracks_dir))]
     except (FileNotFoundError, ValueError):
-        all_files = [target.stem]
+        pool_files = [target.stem]
 
     logger.info(
-        "[/track/upload] school=%s ra=%s label=%s points=%d -> %s（该跑区共 %d 条）",
+        "[/track/upload] school=%s ra=%s label=%s points=%d -> %s（目录共 %d 条）",
         school_code, ra_name, req.track_label or "-", len(cleaned), target,
-        len(all_files),
+        len(pool_files),
     )
     return {
         "school_code": school_code,
         "ra_name": ra_name,
         "path": str(target),
         "file": target.stem,
-        "files": all_files,
-        "count": len(all_files),
+        "files": pool_files,
+        "count": len(pool_files),
         "points": len(cleaned),
     }

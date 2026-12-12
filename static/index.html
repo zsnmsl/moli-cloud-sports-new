@@ -962,6 +962,17 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
                 <div id="track-multi-list"></div>
               </div>
             </div>
+            <div class="m-field" style="margin:0;position:relative">
+              <button type="button" class="m-btn sm" id="btn-replay-record" style="width:100%;padding:12px 14px">真机轨迹回放（用某次真实跑步的走线）</button>
+              <div id="replay-panel" hidden style="position:absolute;left:0;right:0;top:100%;margin-top:6px;z-index:61;background:var(--card);border:1px solid var(--line);padding:10px;box-shadow:0 12px 30px rgba(23,35,31,.18);max-height:320px;overflow:auto">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+                  <small id="replay-title" style="font-weight:600">选一次自己的跑步记录</small>
+                  <span style="white-space:nowrap"><button type="button" class="lnk" id="btn-replay-close">关闭</button></span>
+                </div>
+                <small id="replay-hint">导入后会在本机存一条「真机回放」轨迹并自动勾选；跑步时只借它的走线形状，起点/车道/噪声/配速都会重新随机。</small>
+                <div id="replay-list" style="margin-top:8px"></div>
+              </div>
+            </div>
             <div class="row2">
               <div class="m-field" style="margin:0"><input id="in-dist" type="number" value="4800" min="1" max="5000" step="10" placeholder="距离(米)"></div>
               <div class="m-field" style="margin:0">
@@ -1080,15 +1091,16 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
             </div>
             <div class="set-hint" id="run-opt-shape-hint">「全程掉速」= 起跑到终点整体慢多少（55 就是起点 1.28 倍、终点 0.72 倍）；「圈间掉速」管每圈再掉一点；「走一段概率」是中途"缓一口气"的概率。</div>
             <div class="row2" style="margin-top:10px">
-              <div class="plan-row" style="margin:0"><label title="每一圈的起点横向挪开多少米；按顺序慢慢漂，不会互相穿插">每圈路径偏移 米</label><input id="ro-shift" inputmode="decimal" placeholder="4.5"></div>
-              <div class="plan-row" style="margin:0"><label title="同一圈内左右轻微摆动的幅度">圈内摆动 米</label><input id="ro-wobble" inputmode="decimal" placeholder="1.8"></div>
+              <div class="plan-row" style="margin:0"><label title="整场横向最多偏出多少米（沿跑道法向）。1.22 米≈一条道宽；默认 2.2 米≈两圈之间换两条道，真人就是这样。它是「换道幅度」，不是把整条跑道平移走">整场横向偏移 米</label><input id="ro-shift" inputmode="decimal" placeholder="2.2"></div>
+              <div class="plan-row" style="margin:0"><label title="同一圈里来回换道的幅度（约 1 圈 / 2~3 圈 / 4~6 圈三档慢漂移叠加）">圈内摆动 米</label><input id="ro-wobble" inputmode="decimal" placeholder="1.6"></div>
             </div>
             <div class="plan-row" style="margin-top:10px">
               <label class="tk-chk" style="margin:0"><input type="checkbox" id="ro-narrow-limit"> 窄口自动限宽</label>
-              <small>默认关闭，保持原轨迹效果。开启后，轨迹窄口会自动缩小横向偏移，减少结算时挤成一点。</small>
+              <small>给「路线自己贴着自己」的地方用（折返/自交/窄通道）：开启后按局部净宽把横向偏移压回去，两遍走线不会挤成一束。
+              正常的一圈操场本身没有窄口，开了也不会变化——这是设计如此，不是没生效。</small>
             </div>
             <div class="row2" style="margin-top:10px">
-              <div class="plan-row" style="margin:0"><label title="每个定位点的随机漂移量；1.3 接近真机 11-22 那条的手感，0.7 更顺">GPS 噪声 米</label><input id="ro-gps" inputmode="decimal" placeholder="1.3"></div>
+              <div class="plan-row" style="margin:0"><label title="每个定位点的随机漂移量；0.9 约等于一条道宽的一半，1.3 更松">GPS 噪声 米</label><input id="ro-gps" inputmode="decimal" placeholder="0.9"></div>
               <div class="plan-row" style="margin:0"><label title="逐点速度上下的百分比抖动">逐点抖动 %</label><input id="ro-pnoise" inputmode="decimal" placeholder="7"></div>
             </div>
             <div class="row2" style="margin-top:10px">
@@ -1200,7 +1212,7 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
           <details class="app-card set-acc">
             <summary><span class="v-label">关于</span><i class="acc-chev">▾</i></summary>
             <div class="acc-body">
-            <div class="ab-top"><b>茉莉 · 云运动</b><span class="pill gold">v2.4</span></div>
+            <div class="ab-top"><b>茉莉 · 云运动</b><span class="pill gold">v2.5</span></div>
             <p class="ab-desc">校园跑步 App「云运动」的第三方桌面客户端，仅供学习交流与技术研究。账号、轨迹、照片等数据只存本机。</p>
             <button class="ab-url" id="btn-repo" type="button">github.com/zsnmsl/moli-cloud-sports-new</button>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px">
@@ -2313,21 +2325,27 @@ function renderDailyRun(){
   const el=$('daily-run-state');if(!el)return;
   const key=homeMemoryAccount();
   const done=!!key&&readDailyRuns()[key]===localDateKey();
-  el.textContent=done?'今日已跑':'今日未跑';
+  const fromServer=dailyRunSource==='server';
+  el.textContent=done?('今日已跑'+(fromServer&&dailyRunCount>1?` · ${dailyRunCount} 次`:'')):'今日未跑';
   el.classList.toggle('done',done);
+  el.title=dailyRunNote||(fromServer?'按服务器记录判定':'按本机标记判定');
 }
 async function syncDailyRun(){
   if(!session)return;
   try{
-    const r=await call('daily_run',{school_code:session.school_code,user:session.user});
+    const r=await call('daily_run',{...sportBody(),user:session.user});
     const key=homeMemoryAccount();
     const data=readDailyRuns();
     if(r&&r.done)data[key]=String(r.date||localDateKey());
     else delete data[key];
     try{localStorage.setItem(LS.daily,JSON.stringify(data));}catch(e){}
+    dailyRunNote=r&&r.note?String(r.note):'';
+    dailyRunSource=r&&r.source?String(r.source):'';
+    dailyRunCount=r&&Number(r.count||r.qualified_count||0)||0;
     renderDailyRun();
   }catch(e){renderDailyRun();}
 }
+let dailyRunNote='',dailyRunSource='',dailyRunCount=0;
 setInterval(()=>{renderDailyRun();syncDailyRun();},60000);
 function readHomeMemory(){
   const all=readHomeMemoryAll();
@@ -2441,6 +2459,74 @@ $('track-multi-list').addEventListener('change',()=>{
 $('btn-track-all').addEventListener('click',()=>saveTrackSelected(trackFilesCache.slice()));
 $('btn-track-none').addEventListener('click',()=>saveTrackSelected([]));
 $('btn-track-done').addEventListener('click',()=>{const p=$('track-multi-panel');if(p)p.hidden=true;});
+
+/* ── 真机轨迹回放：挑一次自己的跑步记录，把它的走线存成本机轨迹 ──
+   生成时只借形状：起点、车道、波动、GPS 噪声和配速曲线全部重新随机，
+   所以同一条记录每次跑出来都是一条新轨迹，不会和上一次撞成同一条线。 */
+let replayRecords=[], replayBusy=false;
+function closeReplayPanel(){const p=$('replay-panel');if(p)p.hidden=true;}
+async function openReplayPanel(){
+  if(!session)return;
+  const panel=$('replay-panel'), list=$('replay-list');
+  if(!panel||!list)return;
+  panel.hidden=false;
+  list.innerHTML='<small>读取记录中…</small>';
+  try{
+    const d=await call('record_list',{...sportBody()});
+    replayRecords=(d&&Array.isArray(d.records))?d.records:[];
+    if(!replayRecords.length){list.innerHTML='<small>这个学期还没有可用的跑步记录。</small>';return;}
+    list.innerHTML=replayRecords.map((r,i)=>{
+      const when=esc(String(r.when||'').slice(0,16));
+      const km=esc(String(r.km||'0'));
+      const ok=r.qualified?'达标':'未达标';
+      return `<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)">
+        <span style="min-width:0"><b>${km} km</b> · ${when}<br><small>${ok} · ${esc(String(r.ra_name||''))}</small></span>
+        <button type="button" class="lnk" data-replay="${i}"${replayBusy?' disabled':''}>用这条</button></div>`;
+    }).join('');
+  }catch(e){
+    list.innerHTML='<small style="color:var(--err)">读取失败：'+esc(e.message)+'</small>';
+  }
+}
+async function useReplayRecord(index){
+  if(replayBusy||!session)return;
+  const rec=replayRecords[index];
+  if(!rec)return;
+  const areas=session.run_areas||[];
+  const area=areas[Number(($('sel-area')&&$('sel-area').value)||0)];
+  const areaName=area?String(area.raName||''):'';
+  const hint=$('replay-hint');
+  if(!areaName){if(hint)hint.textContent='先在上面选一个跑区，再挑记录回放。';return;}
+  const when=String(rec.when||'').slice(0,10).replace(/-/g,'');
+  const km=String(rec.km||'').replace(/\./g,'p');
+  const name=('真机回放 '+when+' '+km+'km').slice(0,40);
+  replayBusy=true;
+  if(hint)hint.textContent='正在把这条记录存成本机轨迹…';
+  try{
+    await call('record_import',{...sportBody(),record_id:rec.record_id,ra_name:name,save_track:true});
+    const cur=currentTrackMulti().slice();
+    if(!cur.includes(name))cur.push(name);
+    await call('track_select',{school_code:session.school_code,ra_name:areaName,files:cur});
+    trackSelectedCache=cur;
+    renderTrackMultiPanel();
+    if(typeof refreshTrackHint==='function')refreshTrackHint();
+    if(hint)hint.textContent='已导入并勾选「'+name+'」，这次跑步就用它的走线重新生成。';
+    setTimeout(closeReplayPanel,1200);
+  }catch(e){
+    if(hint)hint.textContent='导入失败：'+e.message;
+  }finally{
+    replayBusy=false;
+  }
+}
+if($('btn-replay-record'))$('btn-replay-record').addEventListener('click',()=>{
+  const p=$('replay-panel');
+  if(p&&!p.hidden){closeReplayPanel();return;}
+  openReplayPanel();
+});
+if($('btn-replay-close'))$('btn-replay-close').addEventListener('click',closeReplayPanel);
+if($('replay-list'))$('replay-list').addEventListener('click',(ev)=>{
+  const btn=ev.target.closest('[data-replay]');
+  if(btn)useReplayRecord(Number(btn.getAttribute('data-replay')));
+});
 function saveHomeMemory(){
   if(!session)return;
   const areas=session.run_areas||[];
@@ -3525,7 +3611,7 @@ async function preflightMulti(){
   ids.forEach(id=>setAccountStatus(id,'wait','预检中…'));
   if(btn){btn.disabled=true;btn.textContent='预检中…';}
   try{
-    const d=await call('multi_preflight',{ids,ra_name:((a||homeArea)&&(a||homeArea).raName||''),area_mode:areaMode,multi_enabled:true});
+    const d=await call('multi_preflight',{ids,ra_name:((a||homeArea)&&(a||homeArea).raName||''),area_mode:areaMode,multi_enabled:true,target_distance:Math.max(1,Math.min(5000,Number(($('in-dist')&&$('in-dist').value)||2000)))});
     const items=Array.isArray(d.items)?d.items:[];
     items.forEach(it=>{
       const ok=!!it.ok;
@@ -3946,7 +4032,8 @@ $('btn-dr-save').addEventListener('click',async()=>{
     // 下拉选中已有轨迹 = 覆盖该条；选中「＋ 新建轨迹」= 新增一条。
     const currentTrack=saveTrack;
     const overwrite=!!currentTrack;
-    const d=await call('upload',{...drBody(),name,overwrite,overwrite_file:overwrite?currentTrack:''});
+    // 带上当前会话的学校：后端单例可能还指着上一个账号，不带给就可能写错目录
+    const d=await call('upload',{...drBody(),name,overwrite,overwrite_file:overwrite?currentTrack:'',school_code:(session&&session.school_code)||''});
     const saved=d.message||{};
     const cnt=Number(saved.count)||0;
     note.className='task-note';
@@ -4140,7 +4227,7 @@ const RUN_OPT_DEFAULT={
   // 与 track_gen.DEFAULT_STYLE 保持一致：起跑快、一路变慢、中段几次短暂提速、约一半处走一段
   style:{lap_drift_pct:0.5,speed_jitter_pct:5,fatigue_dip_pct:55,finish_kick_pct:0,
          cadence_swing_pct:8,
-         path_shift_m:4.5,path_wobble_m:1.8,gps_noise_m:1.3,
+         path_shift_m:2.2,path_wobble_m:1.6,gps_noise_m:0.9,
          point_noise_pct:7,glitch_pct:1.2,walk_chance_pct:90,narrow_limit_enabled:0,narrow_min_gap_m:2.4,narrow_margin_m:0.45}
 };
 function runOptNote(html,cls){const el=$('run-opt-state');el.innerHTML=html||'—';el.className='set-info'+(cls?' '+cls:'');}

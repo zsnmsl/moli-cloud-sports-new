@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import concurrent.futures
 import json
 import re
 import threading
@@ -47,12 +48,13 @@ _READY = threading.Event()
 
 def _loop_worker() -> None:
     async def _serve() -> None:
+        # 先把 _READY 放行：启动阶段要联网刷学校列表（最长 30 秒），
+        # 以前这里要等它跑完才 set，界面就会"白着卡几秒才开始渲染"。
+        _READY.set()
         try:
             await api.startup()
         except Exception as e:      # noqa: BLE001 - 启动阶段出问题不该把整个事件循环带走
             services.logger.exception("[bridge] 启动失败：%s", e)
-        finally:
-            _READY.set()            # 无论成败都放行，否则界面会一直卡在"本地服务未就绪"
         try:
             await asyncio.Event().wait()
         finally:
@@ -80,7 +82,7 @@ def _read_tail(path: Path, lines: int, max_bytes: int = 512 * 1024) -> list[str]
 
 class Bridge:
     def __init__(self) -> None:
-        _READY.wait(timeout=30)
+        _READY.wait(timeout=5)
 
     @staticmethod
     def _payload(payload) -> dict:
@@ -107,7 +109,14 @@ class Bridge:
             services.logger.exception("[bridge] 调用失败：%s", e)
             return {"__error": str(e)}
 
-    def _call(self, coro, timeout: float | None = 1800):
+    def _call(self, coro, timeout: float | None = 60):
+        """等一个协程的结果。
+
+        默认只等 60 秒：这个值以前是 1800，于是一个卡住的网络请求会把线程池里的一个
+        线程占满半小时——池子一共只有 CPU 核数那么多线程，攒够几个之后连"打开日志"
+        这种纯本地调用都要排队，界面上就是"点按钮没反应、过几秒才出来"。
+        真正需要长时间等待的（同步跑完一次步）在调用处显式传大一点的 timeout。
+        """
         if not _LOOP.is_running():
             return self._err("本地服务循环未运行，请重启应用")
         future = asyncio.run_coroutine_threadsafe(coro, _LOOP)
@@ -115,8 +124,12 @@ class Bridge:
             return future.result(timeout)
         except AppError as e:
             return self._err(e.detail)
+        except TimeoutError:
+            return self._err(f"操作超时（{timeout:.0f} 秒）：上游没有响应，稍后再试")
+        except concurrent.futures.TimeoutError:
+            return self._err(f"操作超时（{timeout:.0f} 秒）：上游没有响应，稍后再试")
         except Exception as e:
-            return self._err(getattr(e, "message", None) or e)
+            return self._err(getattr(e, "message", None) or e or type(e).__name__)
 
     def _call_strict(self, coro, timeout: float):
         """与 _call 的区别：出错就抛（校验类逻辑要能区分"调用失败"和"结果是否定"）。"""
@@ -187,7 +200,7 @@ class Bridge:
             req = api.LoginRequest(**p)
         except Exception as e:
             return self._err(f"登录参数错误: {e}")
-        d = self._call(api.login(req))
+        d = self._call(api.login(req), timeout=180)
         if isinstance(d, dict) and d.get("token"):
             accounts.remember_session(d, req.password if req.remember else None)
             _clear_school_stale(str(d.get("school_code") or req.school_code))
@@ -199,7 +212,7 @@ class Bridge:
             req = services.HaveYdInfoRequest(**p)
         except Exception as e:
             return self._err(f"参数错误: {e}")
-        return self._call(services.api_sport_info(req))
+        return self._call(services.api_sport_info(req), timeout=90)
 
     def have_yd_info(self, payload=None):
         p = self._payload(payload)
@@ -207,7 +220,7 @@ class Bridge:
             req = services.HaveYdInfoRequest(**p)
         except Exception as e:
             return self._err(f"参数错误: {e}")
-        return self._call(services.api_have_yd_info(req))
+        return self._call(services.api_have_yd_info(req), timeout=90)
 
     def yun_run(self, payload=None):
         p = self._payload(payload)
@@ -215,7 +228,8 @@ class Bridge:
             req = services.YunRunRequest(**p)
         except Exception as e:
             return self._err(f"参数错误: {e}")
-        return self._call(services.api_yun_run(req))
+        # 快速模式会在调用里同步跑完整场，必须给足时间
+        return self._call(services.api_yun_run(req), timeout=1800)
 
     def multi_preflight(self, payload=None):
         """批量预检：逐账号检查 token、跑区、人脸和轨迹，不发跑步请求。"""
@@ -224,7 +238,7 @@ class Bridge:
             req = services.MultiPreflightRequest(**p)
         except Exception as e:
             return self._err(f"参数错误: {e}")
-        return self._call(services.api_multi_preflight(req))
+        return self._call(services.api_multi_preflight(req), timeout=120)
 
     def multi_run(self, payload=None):
         """主页「开始跑步」：一次拉起多个已勾选账号，后台按几秒错开。"""
@@ -233,22 +247,25 @@ class Bridge:
             req = services.MultiRunRequest(**p)
         except Exception as e:
             return self._err(f"参数错误: {e}")
-        return self._call(services.api_multi_run(req))
+        return self._call(services.api_multi_run(req), timeout=300)
 
     def record_list(self, payload=None):
         """列出我自己的运动记录（用于挑一条来校准）。"""
         body = payload if isinstance(payload, dict) else {}
-        return self._call(services.api_record_list(services.RecordListRequest(**body)))
+        return self._call(services.api_record_list(services.RecordListRequest(**body)),
+                          timeout=120)
 
     def record_import(self, payload=None):
         """导入某条真实记录：存成跑区轨迹 + 返回校准建议。"""
         body = payload if isinstance(payload, dict) else {}
-        return self._call(services.api_record_import(services.RecordImportRequest(**body)))
+        return self._call(services.api_record_import(services.RecordImportRequest(**body)),
+                          timeout=120)
 
     def preflight(self, payload=None):
         """跑前自检：本机生成一次并按平台口径核对，不发包。"""
         body = payload if isinstance(payload, dict) else {}
-        return self._call(services.api_preflight(services.PreflightRequest(**body)))
+        return self._call(services.api_preflight(services.PreflightRequest(**body)),
+                          timeout=120)
 
     def route_health(self, *_args):
         # api_route_health 是同步函数（只扫本地轨迹文件），别丢进事件循环
@@ -256,7 +273,7 @@ class Bridge:
 
     def task(self, payload=None):
         p = self._payload(payload)
-        return self._call(services.api_get_task(str(p.get("task_id", ""))))
+        return self._call(services.api_get_task(str(p.get("task_id", ""))), timeout=20)
 
     def run_record_detail(self, payload=None):
         p = self._payload(payload)
@@ -264,7 +281,7 @@ class Bridge:
             req = services.RunRecordDetailRequest(**p)
         except Exception as e:
             return self._err(f"参数错误: {e}")
-        return self._call(services.api_run_record_detail(req))
+        return self._call(services.api_run_record_detail(req), timeout=120)
 
     # ── 多账号：会话与可选密码均在 data/accounts.json 中 DPAPI 加密 ──
     def account_list(self, payload=None):
@@ -284,14 +301,14 @@ class Bridge:
                     school_code=session["school_code"],
                     uuid=session["uuid"], device_name=session["device_name"],
                     remember=True,
-                )))
+                )), timeout=180)
             else:
                 # 兼容没有保存密码的旧账号：只能尝试原 token 接管。
                 d = self._call(api.login(api.LoginRequest(
                     user=session["user"], school_code=session["school_code"],
                     token=session["token"], uuid=session["uuid"],
                     device_name=session["device_name"],
-                )))
+                )), timeout=120)
             if isinstance(d, dict) and d.get("__error"):
                 return d
             # 刷新后的 token/跑区立即回写账号库，避免下次换回旧会话
@@ -316,17 +333,28 @@ class Bridge:
             return self._err(f"切换账号失败：{e}")
 
     def account_delete(self, payload=None):
+        """删掉本机账号记录。
+
+        以前这里引用了不存在的 `current`（NameError）：账号已经从账号库删掉了，
+        但凭据没清、界面还收到一条"删除失败"——看起来像没删，实际删了一半。
+        现在改成用界面传来的 user/school_code 与当前会话比对。
+        """
         p = self._payload(payload)
         try:
             key = str(p.get("id") or p.get("user") or "")
             old = accounts.get_session(key)
             result = accounts.remove(key)
-            if current.get("user") == old.get("user") and current.get("school_code") == old.get("school_code"):
+            active_user = str(p.get("active_user") or "").strip()
+            active_code = str(p.get("active_school_code") or _SESSION_CODE or "").strip()
+            if (old.get("user") == active_user and old.get("school_code") == active_code) or (
+                    not active_user and old.get("school_code") == active_code):
                 services.secure_store.clear()
                 result["logged_out"] = True
             return result
         except ValueError as e:
             return self._err(str(e))
+        except Exception as e:  # noqa: BLE001 - 删号失败要把真实原因给界面
+            return self._err(f"删除账号失败：{e}")
 
     def account_face_bind(self, payload=None):
         """账号绑定人脸方案；profile 为空表示解绑。"""
@@ -370,8 +398,25 @@ class Bridge:
 
     # ── 全局人脸方案：切换账号不重置，方案名可自定义 ──
     def daily_run(self, payload=None):
+        """今日是否已跑：拉服务器本学期记录按日期判定，断网才退回本机标记。"""
         p = self._payload(payload)
-        return services.daily_run_status(str(p.get("school_code") or ""), str(p.get("user") or ""))
+        try:
+            req = services.DailyRunRequest(
+                school_code=str(p.get("school_code") or ""),
+                uuid=str(p.get("uuid") or ""),
+                device_name=str(p.get("device_name") or ""),
+                token=str(p.get("token") or ""),
+                user=str(p.get("user") or ""),
+                force=bool(p.get("force")),
+            )
+        except Exception as e:  # noqa: BLE001 - 参数问题直接退回本机标记，不要让首页报错
+            return {**services.daily_run_status(
+                str(p.get("school_code") or ""), str(p.get("user") or "")),
+                "note": f"参数不完整，用本机标记：{e}"}
+        if not req.token:
+            return {**services.daily_run_status(req.school_code, req.user),
+                    "note": "没有登录态，用本机标记"}
+        return self._call(services.api_daily_run(req), timeout=60)
 
     def face_profiles_status(self, payload=None):
         data = face_profiles.status()
@@ -463,7 +508,7 @@ class Bridge:
                 "exports": data / "exports",
                 "tracks": data / "tracks",
                 "faces": FACES_DIR,
-                "plan": data / "plan.json",
+                # 这一版没有定时计划，不再给出一个永远不存在的 plan.json 路径
             }.items()
         }
 
@@ -552,7 +597,9 @@ class Bridge:
         p = self._payload(payload)
         code = str(p.get("school_code") or "").strip()
         if not code:
-            code = str(sess.get("school_code") or "")
+            # 以前这里读 `sess`（没定义过的名字）→ NameError。
+            # 学校编码只对"校验 token 时去哪个学校接口"有用，拿不到就用当前会话记下的那所。
+            code = _SESSION_CODE
         # 文件里/日志里的 token 都要先过一遍只读校验，才不会被"过时的会话"骗过去
         takeover.set_verifier(
             lambda token, uuid, name: self._verify_takeover_token(code, token, uuid, name)

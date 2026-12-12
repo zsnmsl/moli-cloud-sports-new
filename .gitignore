@@ -36,3 +36,11 @@ devinfo(*.py
 data/accounts.json
 data/face_profiles.json
 data/faces/
+
+# ── 预览/调试产物：可能含高德 Key、轨迹坐标、卫星截图，一律不入库 ──
+.notes/
+轨迹预览/
+preview/
+map.html
+*.amap-key
+amap_key.txt
