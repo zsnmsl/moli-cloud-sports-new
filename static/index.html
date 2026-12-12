@@ -52,10 +52,10 @@ body{
 .conn-dot.on{background:#111;box-shadow:none}
 
 .views{flex:1;position:relative;overflow:hidden}
-.view{position:absolute;inset:0;overflow-y:auto;padding:18px 20px 26px;display:none;scrollbar-width:none;animation:view-in .28s ease}
+.view{position:absolute;inset:0;overflow-y:auto;padding:18px 20px 26px;display:none;scrollbar-width:none}
 .view::-webkit-scrollbar{display:none}
 .view.on{display:block}
-@keyframes view-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes view-in{from{transform:translateY(8px)}to{transform:none}}   /* 只做位移不做透明度：丢帧也不会看不见 */
 
 .tabbar{
   flex:0 0 auto;height:78px;display:flex;padding:8px 10px 22px;
@@ -831,7 +831,10 @@ body.dark #multi-area-mode option{background:#111111!important;color:#f2f2f2!imp
 .dd-list::-webkit-scrollbar-track{background:transparent}
 .dd-list::-webkit-scrollbar-thumb{background:rgba(120,130,135,.5);border-radius:99px;border:2px solid transparent;background-clip:content-box}
 .dd-list::-webkit-scrollbar-thumb:hover{background:rgba(90,100,105,.75);background-clip:content-box}
-.pop-panel{padding:12px;max-height:min(340px,58vh);overflow:auto}
+.pop-panel{padding:12px;max-height:min(340px,58vh);overflow:auto;
+  /* QtWebEngine：带 backdrop-filter 的元素在新建合成层时偶发整屏闪白，
+     给浮层自己的层，避免连带重绘整页 */
+  -webkit-transform:translateZ(0);transform:translateZ(0)}
 .pop-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
 .pop-head small{font-weight:700}
 .pop-panel .dd-item+.dd-item{margin-top:2px}
@@ -1388,19 +1391,62 @@ function sportBody(){return{school_code:session.school_code,uuid:session.uuid,de
 
 /* ── Tab 切换 ── */
 const views={login:'view-login',home:'view-home',rec:'view-rec',set:'view-set',draw:'view-draw',detail:'view-detail'};
+let lastView='login';
 function show(name){
-  document.querySelectorAll('.view').forEach(v=>v.classList.remove('on'));
-  $(views[name]).classList.add('on');
-  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',t.dataset.v===name));
-  if(name==='rec')loadRecords();
-  if(name==='set'){collapseSetCards();fillSettings();}
-  if(name==='home')refreshTrackHint();
-  if(name==='draw')initDrawView();
+  // 以前是"先把所有视图的 on 摘掉，再给目标加回来"：一旦目标 id 不存在、
+  // 或者 $(views[name]) 为 null，中间那一下异常就会把整屏留在空白状态。
+  // 现在先确认目标存在再切，切完还要复核一次"确实有一个视图是 on"。
+  const target=$(views[name])||$('view-'+name);
+  if(!target){
+    console.warn('[view] 没有这个视图：',name);
+    if(window.__uiReport)window.__uiReport('show:missing:'+name);
+    return;
+  }
+  try{
+    document.querySelectorAll('.view').forEach(v=>v.classList.remove('on'));
+    target.classList.add('on');
+    lastView=name;
+    document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',t.dataset.v===name));
+    if(name==='rec')loadRecords();
+    if(name==='set'){collapseSetCards();fillSettings();}
+    if(name==='home')refreshTrackHint();
+    if(name==='draw')initDrawView();
+  }catch(e){
+    console.error('[view] 切换出错',e);
+    if(window.__uiReport)window.__uiReport('show:error:'+((e&&e.message)||e));
+  }finally{
+    // 兜底：无论上面哪一步炸了，都保证至少有一个视图可见
+    if(!document.querySelector('.view.on'))target.classList.add('on');
+    // 视图切换后强制重绘一次，避免 QtWebEngine 停在旧图层
+    requestAnimationFrame(()=>{const v=target;v.style.transform='translateZ(0)';
+      requestAnimationFrame(()=>{v.style.transform='';});});
+  }
 }
+/* 看门狗：万一还有别的地方把视图全关了，500ms 内自动恢复，并记一条日志 */
+setInterval(()=>{
+  if(document.querySelector('.view.on'))return;
+  const back=$(views[lastView])||$('view-home')||document.querySelector('.view');
+  if(back){back.classList.add('on');if(window.__uiReport)window.__uiReport('watchdog:restore:'+lastView);}
+},500);
 document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click',()=>{
   if(!session&&t.dataset.v!=='set')return show('login');
   show(t.dataset.v);
 }));
+
+/* 前端报错统一收口：以前的 JS 异常只在 QWebEngine 控制台里冒一下，
+   app.log 里一点痕迹都没有，界面出错只能靠猜。现在写进日志。 */
+window.__uiReport=function(msg){
+  try{call('js_error',{message:String(msg||'').slice(0,500),
+    href:String(location.hash||''),ts:Date.now()}).catch(()=>{});}catch(e){}
+};
+window.addEventListener('error',ev=>{
+  const m=ev&&ev.message?ev.message:'unknown';
+  const where=(ev&&ev.filename?ev.filename.split('/').pop():'')+':'+(ev&&ev.lineno||'');
+  window.__uiReport('onerror:'+m+' @'+where);
+});
+window.addEventListener('unhandledrejection',ev=>{
+  const r=ev&&ev.reason;window.__uiReport('reject:'+((r&&r.message)||r||'unknown'));
+});
 
 /* ── 连接检测 ── */
 function cacheLine(d){
@@ -2453,12 +2499,9 @@ $('btn-track-multi').addEventListener('click',async e=>{
   e.stopPropagation();
   const p=$('track-multi-panel');
   if(!p)return;
-  // 回放模式下这个按钮只是"看起来锁住"：点一下先问要不要退出回放，
-  // 免得选了真机回放就再也回不到自己画的轨迹（上一版直接 disabled，等于锁死）。
-  if(p.hidden&&readReplayState()){
-    if(window.confirm('当前正在用真机回放。\n取消回放，改选自己画的轨迹？'))await cancelReplay();
-    else return;
-  }
+  // 回放态下这个按钮就叫「改为手绘轨迹」，点它直接退回复放并展开多选，
+  // 不用二次确认（文案已经把后果说清楚了）。
+  if(p.hidden&&readReplayState())await cancelReplay();
   p.hidden=!p.hidden;
   if(!p.hidden)renderTrackMultiPanel();
 });
@@ -2524,17 +2567,19 @@ function paintReplayLock(){
   const tip=$('sel-track-tip'), clear=$('replay-clear');
   if(state&&state.name){
     if(btnTrack){
-      btnTrack.disabled=false;                 // 不真禁用：点一下能切回手绘轨迹
-      btnTrack.classList.add('locked');
-      btnTrack.textContent='选择轨迹';
-      btnTrack.title='当前是真机回放，点击可取消回放并改选自己画的轨迹';
+      btnTrack.disabled=false;
+      btnTrack.hidden=false;      // 回放态一定要露出"改为手绘轨迹"，否则又回不去了
+      btnTrack.classList.remove('locked');     // 不再灰显：直接写明它是"切回去"的入口
+      btnTrack.textContent='改为手绘轨迹';
+      btnTrack.title='当前按真机回放生成，点击改回自己画的轨迹';
     }
     if(btnReplay)btnReplay.textContent='更换回放记录';
     if(tip)tip.innerHTML='真机回放：<b>'+esc(state.name)+'</b> · '
       +'<a href="javascript:void 0" id="tip-cancel-replay" style="color:var(--jade);text-decoration:underline">取消回放，改选手绘轨迹</a>';
     if(clear)clear.style.display='block';
   }else{
-    if(btnTrack){btnTrack.disabled=false;btnTrack.classList.remove('locked');btnTrack.removeAttribute('title');}
+    if(btnTrack){btnTrack.disabled=false;btnTrack.classList.remove('locked');
+      btnTrack.textContent='选择轨迹';btnTrack.removeAttribute('title');}
     if(btnReplay)btnReplay.textContent='真机回放';
     if(clear)clear.style.display='none';
     if(typeof paintTrackTip==='function')paintTrackTip();

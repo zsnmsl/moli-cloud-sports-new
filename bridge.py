@@ -402,6 +402,14 @@ class Bridge:
         except (OSError, ValueError) as e:
             return self._err(str(e))
 
+    # ── 界面报错回流：JS 异常写进 app.log，方便定位"点一下就空白"这类问题 ──
+    def js_error(self, payload=None):
+        p = self._payload(payload)
+        message = str(p.get("message") or "").strip()[:500]
+        if message:
+            services.logger.warning("[ui] %s（%s）", message, str(p.get("href") or "-")[:60])
+        return {"ok": True}
+
     # ── 全局人脸方案：切换账号不重置，方案名可自定义 ──
     def daily_run(self, payload=None):
         """今日是否已跑：拉服务器本学期记录按日期判定，断网才退回本机标记。"""
